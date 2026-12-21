@@ -85,7 +85,7 @@ func runInstall(cmd *cobra.Command, args []string) error {
 	if shouldFetchLatest {
 		fmt.Print("Fetching latest release... ")
 		var err error
-		version, err = latestGitHubRelease("elasticclaw", "elasticclaw")
+		version, err = latestGitHubRelease(releaseOwner(), releaseName())
 		if err != nil {
 			return fmt.Errorf("could not determine latest version: %w\nUse --version to specify explicitly", err)
 		}

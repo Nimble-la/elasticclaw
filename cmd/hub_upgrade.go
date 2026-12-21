@@ -94,17 +94,17 @@ func runHubUpgrade(cmd *cobra.Command, args []string) error {
 	targetVer := hubUpgradeVersion
 	if targetVer == "" {
 		if Version == "dev" {
-			return fmt.Errorf("cannot upgrade hub from a dev build — use --version or download a release from https://github.com/elasticclaw/elasticclaw/releases")
+			return fmt.Errorf("cannot upgrade hub from a dev build — use --version or download a release from %s", install.ReleasesURL())
 		}
 		// Find the latest release on the same track as the client.
 		var err error
-		targetVer, err = latestReleaseOnTrack("elasticclaw", "elasticclaw", Version)
+		targetVer, err = latestReleaseOnTrack(releaseOwner(), releaseName(), Version)
 		if err != nil {
 			return fmt.Errorf("no releases found on track %s: %w", extractTrack(Version), err)
 		}
 	} else {
 		// Explicit --version: verify the release exists.
-		if err := findGitHubRelease("elasticclaw", "elasticclaw", targetVer); err != nil {
+		if err := findGitHubRelease(releaseOwner(), releaseName(), targetVer); err != nil {
 			return fmt.Errorf("no matching release for version %s: %w", targetVer, err)
 		}
 	}
@@ -121,8 +121,8 @@ func runHubUpgrade(cmd *cobra.Command, args []string) error {
 
 	// Build download URL for linux/amd64 (server is always linux)
 	downloadURL := fmt.Sprintf(
-		"https://github.com/elasticclaw/elasticclaw/releases/download/%s/elasticclaw-linux-amd64",
-		targetVer,
+		"%s/%s/elasticclaw-linux-amd64",
+		install.ReleaseDownloadBase(), targetVer,
 	)
 
 	checksumsBase, err := install.ChecksumsBaseURL(downloadURL)

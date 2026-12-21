@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/elasticclaw/elasticclaw/pkg/config"
+	"github.com/elasticclaw/elasticclaw/pkg/install"
 )
 
 var Commit = "none"
@@ -184,7 +185,7 @@ func fetchGitHubSources(ctx context.Context, commit string) map[string]string {
 }
 
 func fetchOneGitHubFile(ctx context.Context, client *http.Client, ref, path string) string {
-	url := fmt.Sprintf("https://api.github.com/repos/elasticclaw/elasticclaw/contents/%s?ref=%s", path, ref)
+	url := fmt.Sprintf("https://api.github.com/repos/%s/contents/%s?ref=%s", install.ReleaseRepo, path, ref)
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return fmt.Sprintf("(request error: %s)", err)
