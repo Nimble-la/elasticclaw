@@ -27,6 +27,7 @@ These rules are enforced by GitHub on `development`.
 6. **Checks must pass:** `Linear ticket`, `Unit tests`, `Build`, `Web UI build`.
 7. **No force pushes or deletion** of `development` or `main`.
 8. **Use the PR template:** Linear issue, what changes, how it was tested.
+9. **Keep process and product apart.** A feature PR does not touch `NIMBLE.md` or `.github/`. Process changes go in their own PR, so a feature can be sent upstream without carrying Nimble files.
 
 Branch names: `<type>/<LINEAR-ID>-<short-description>`, for example `feat/AIEDEV-45-project-selector`. Linear's "copy git branch name" also works.
 
@@ -49,6 +50,39 @@ Manual sync, if needed:
 git fetch upstream
 git switch main && git merge --ff-only upstream/main && git push origin main
 ```
+
+## Sending changes upstream
+
+Most work stays in `development`. When a change is worth offering to elasticclaw/elasticclaw, send it from a temporary branch based on `main`. **Never merge `development` into `main`**: `main` must stay identical to upstream, or the daily sync breaks and a PR from `main` would carry every Nimble change and file.
+
+```
+upstream/main ──daily sync──► main (mirror) ──weekly PR──► development
+      ▲                         │                          │  ▲
+      │                         │                          │  │ PR (squash)
+      │                         ▼                          ▼  │
+      └──── PR ──── upstream/<feature>  ◄── cherry-pick ── feat/AIEDEV-45-x
+               (temporary branch from main)
+```
+
+1. Build and merge the feature in `development` as usual. Squash merge leaves it as one commit.
+2. Create a temporary branch from upstream `main` and cherry-pick that commit:
+
+   ```bash
+   git fetch upstream
+   git switch -c upstream/AIEDEV-45-x upstream/main
+   git cherry-pick <squash-commit-sha>
+   git push origin upstream/AIEDEV-45-x
+   ```
+
+3. Open the PR from that branch straight to upstream. It does not go through our `main`:
+
+   ```bash
+   gh pr create --repo elasticclaw/elasticclaw --base main --head Nimble-la:upstream/AIEDEV-45-x
+   ```
+
+4. If upstream merges it, the daily sync brings it into our `main` and the weekly sync PR brings it into `development`. The change is already there, so git usually resolves it without conflicts.
+
+Our own changes never reach `main` directly. `main` only receives what upstream has accepted.
 
 ## Releases
 
