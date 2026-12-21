@@ -48,6 +48,18 @@ jobs:
           fi
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      # Tags are not protected by a ruleset and this workflow runs no tests, so
+      # only release commits that were reviewed and merged into development.
+      - name: Require the tagged commit to be in development
+        run: |
+          git fetch --no-tags origin +refs/heads/development:refs/remotes/origin/development
+          if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/development; then
+            echo "::error::${GITHUB_REF_NAME} points to ${GITHUB_SHA}, which is not in development. Tag a commit from development."
+            exit 1
+          fi
 
       - name: Require a configurable release repository
         run: |
