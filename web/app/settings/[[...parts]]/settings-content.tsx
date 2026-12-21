@@ -1269,12 +1269,13 @@ const PROVIDER_OPTIONS = [
   { value: "openai",     label: "OpenAI",     placeholder: "sk-proj-..." },
   { value: "codex",      label: "Codex",      placeholder: "sk-proj-..." },
   { value: "grok",       label: "Grok Build", placeholder: "xai-..." },
+  { value: "opencode-go", label: "OpenCode Go", placeholder: "oc_sk_..." },
   { value: "ollama",     label: "Ollama",     placeholder: "ollama-local" },
   { value: "other",      label: "Other",      placeholder: "" },
 ]
 
 // Fallback for providers the hub cannot list live (settings.modelOptions):
-// Anthropic, OpenAI and Fireworks come from their APIs when a key is set.
+// Anthropic, OpenAI, Fireworks and OpenCode Go come from their APIs when a key is set.
 const PROVIDER_MODELS: Record<string, LLMModelOption[]> = {
   anthropic: [
     { id: "anthropic/claude-opus-5",     name: "Claude Opus 5" },
@@ -1319,6 +1320,15 @@ const PROVIDER_MODELS: Record<string, LLMModelOption[]> = {
     { id: "openai/gpt-5.6-luna",  name: "GPT-5.6 Luna" },
     { id: "openai/gpt-5.5",       name: "GPT-5.5" },
     { id: "__custom",             name: "Custom Codex model" },
+  ],
+  "opencode-go": [
+    { id: "opencode-go/deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" },
+    { id: "opencode-go/deepseek-v4-pro",     name: "DeepSeek V4 Pro" },
+    { id: "opencode-go/kimi-k3",             name: "Kimi K3" },
+    { id: "opencode-go/glm-5.3",             name: "GLM-5.3" },
+    { id: "opencode-go/qwen3.8-max",         name: "Qwen3.8 Max" },
+    { id: "opencode-go/minimax-m3",          name: "MiniMax-M3" },
+    { id: "__custom",                        name: "Custom OpenCode Go model" },
   ],
   grok: [
     { id: "grok/grok-build-0.1", name: "Grok Build" },

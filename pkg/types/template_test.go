@@ -65,3 +65,10 @@ func TestRepositoryAccessListUnmarshalYAMLHonorsClone(t *testing.T) {
 		t.Fatalf("got %#v, want %#v", c.Repositories, want)
 	}
 }
+
+func TestLLMKeyEnvVarNameOpencodeGo(t *testing.T) {
+	k := &LLMKeyConfig{Name: "oc", Provider: "opencode-go"}
+	if got := k.EnvVarName(); got != "OPENCODE_API_KEY" {
+		t.Fatalf("EnvVarName() = %q, want OPENCODE_API_KEY", got)
+	}
+}

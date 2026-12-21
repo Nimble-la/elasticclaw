@@ -803,6 +803,8 @@ func resolveDefaultModelForKeyLocal(hubDefaultModel string, key *types.LLMKeyCon
 		return "deepseek/deepseek-chat"
 	case "ollama":
 		return "ollama/qwen2.5-coder:1.5b"
+	case opencodeGoProvider:
+		return defaultOpencodeGoModel
 	case "moonshot":
 		return "moonshot/moonshot-v1-8k"
 	default:

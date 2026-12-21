@@ -181,6 +181,7 @@ type Server struct {
 	// for testing (defaults: https://api.anthropic.com, https://api.openai.com)
 	anthropicBaseURL    string
 	openAIBaseURL       string
+	opencodeGoBaseURL   string // OpenCode Go model listing; tests point it at a stub
 	providerModelsMu    sync.Mutex
 	providerModelsCache map[string]providerModelsCacheEntry
 	modelAuthJobsMu     sync.Mutex
@@ -8058,6 +8059,8 @@ func resolveDefaultModelForKey(hubCfg *types.HubConfig, key *types.LLMKeyConfig)
 		return "deepseek/deepseek-chat"
 	case "ollama":
 		return "ollama/qwen2.5-coder:1.5b"
+	case opencodeGoProvider:
+		return defaultOpencodeGoModel
 	case "moonshot":
 		return "moonshot/moonshot-v1-8k"
 	default:

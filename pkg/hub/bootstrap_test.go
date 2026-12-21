@@ -629,6 +629,13 @@ func TestBuildOnboardFlags_OpenAICompatibleProviders(t *testing.T) {
 			authChoice: "openai-api-key",
 			flagName:   "--openai-api-key",
 		},
+		{
+			name:       "opencode-go",
+			provider:   "opencode-go",
+			envVar:     "OPENCODE_API_KEY",
+			authChoice: "opencode-go",
+			flagName:   "--opencode-go-api-key",
+		},
 	}
 
 	for _, tc := range cases {

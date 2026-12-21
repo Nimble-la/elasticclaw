@@ -819,6 +819,8 @@ func buildOnboardFlags(keys []*types.LLMKeyConfig, selectedKeyName, defaultModel
 		return fmt.Sprintf(`--auth-choice groq-api-key --groq-api-key "${%s:-}"`, envVar)
 	case "deepseek":
 		return fmt.Sprintf(`--auth-choice deepseek-api-key --deepseek-api-key "${%s:-}"`, envVar)
+	case opencodeGoProvider:
+		return fmt.Sprintf(`--auth-choice opencode-go --opencode-go-api-key "${%s:-}"`, envVar)
 	case "codex":
 		if active.AuthProfile != "" && active.APIKey == "" {
 			return `--auth-choice skip`
