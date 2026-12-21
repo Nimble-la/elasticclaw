@@ -69,6 +69,7 @@ upstream/main ──daily sync──► main (mirror) ──weekly PR──► d
 
    ```bash
    git fetch upstream
+   git fetch origin   # the squash commit must exist locally
    git switch -c upstream/AIEDEV-45-x upstream/main
    git cherry-pick <squash-commit-sha>
    git push origin upstream/AIEDEV-45-x
