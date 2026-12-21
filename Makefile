@@ -5,9 +5,14 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "none")
 BUILD_DATE ?= $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
 
+# Repository that install/upgrade/claw-bridge downloads resolve releases from.
+# Empty keeps the default (elasticclaw/elasticclaw); forks set owner/name.
+RELEASE_REPO ?=
+
 LDFLAGS := -ldflags "-X github.com/elasticclaw/elasticclaw/cmd.Version=$(VERSION) \
 	-X github.com/elasticclaw/elasticclaw/cmd.Commit=$(COMMIT) \
-	-X github.com/elasticclaw/elasticclaw/cmd.BuildDate=$(BUILD_DATE)"
+	-X github.com/elasticclaw/elasticclaw/cmd.BuildDate=$(BUILD_DATE) \
+	$(if $(RELEASE_REPO),-X github.com/elasticclaw/elasticclaw/pkg/install.ReleaseRepo=$(RELEASE_REPO))"
 
 tidy:
 	go mod tidy

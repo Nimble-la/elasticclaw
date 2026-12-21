@@ -20,8 +20,8 @@ type Params struct {
 // HubBinaryURL returns the GitHub releases download URL for the hub binary.
 func HubBinaryURL(version string) string {
 	return fmt.Sprintf(
-		"https://github.com/elasticclaw/elasticclaw/releases/download/%s/elasticclaw-linux-amd64",
-		version,
+		"%s/%s/elasticclaw-linux-amd64",
+		ReleaseDownloadBase(), version,
 	)
 }
 

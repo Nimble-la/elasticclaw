@@ -118,7 +118,7 @@ func (s *Server) bridgeSHA256(ctx context.Context, ref string) (string, error) {
 	if err != nil {
 		return "", s.supplyChainViolation("cannot verify claw-bridge %q: %v", ref, err)
 	}
-	if digest != "" && strings.HasPrefix(ref, githubReleasesBase+"/") && install.ReleaseMinisignPublicKey == "" {
+	if digest != "" && strings.HasPrefix(ref, githubReleasesBase()+"/") && install.ReleaseMinisignPublicKey == "" {
 		// Unsigned checksums only prove integrity against the same origin.
 		if err := s.supplyChainViolation("claw-bridge checksums for %q are not signature-verified: release signing key is not configured", ref); err != nil {
 			return "", err
@@ -158,7 +158,7 @@ func (s *Server) releaseBridgeSHA256Cached(ctx context.Context, ref string) (str
 
 func (s *Server) resolveBridgeSHA256(ctx context.Context, ref string) (string, error) {
 	switch {
-	case strings.HasPrefix(ref, githubReleasesBase+"/"):
+	case strings.HasPrefix(ref, githubReleasesBase()+"/"):
 		return s.releaseBridgeSHA256Cached(ctx, ref)
 	case strings.HasPrefix(ref, "https://"), strings.HasPrefix(ref, "http://"):
 		s.mu.RLock()

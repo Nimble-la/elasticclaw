@@ -41,6 +41,7 @@ import (
 	"github.com/elasticclaw/elasticclaw/pkg/hub/artifact"
 	"github.com/elasticclaw/elasticclaw/pkg/hub/notify"
 	"github.com/elasticclaw/elasticclaw/pkg/hub/pipeline"
+	"github.com/elasticclaw/elasticclaw/pkg/install"
 	daytona "github.com/elasticclaw/elasticclaw/pkg/provider/daytona"
 	exedevProvider "github.com/elasticclaw/elasticclaw/pkg/provider/exedev"
 	replicatedpkg "github.com/elasticclaw/elasticclaw/pkg/provider/replicated"
@@ -7141,7 +7142,8 @@ func holdStartingOnTransientVMStatus(clawStatus string) string {
 
 // ─── Bootstrap ────────────────────────────────────────────────────────────────
 
-const githubReleasesBase = "https://github.com/elasticclaw/elasticclaw/releases/download"
+// githubReleasesBase is the release asset base of install.ReleaseRepo.
+func githubReleasesBase() string { return install.ReleaseDownloadBase() }
 
 // Version is set by cmd at startup so the hub can construct versioned download URLs.
 var Version = "dev"
@@ -7157,7 +7159,7 @@ func (s *Server) bridgeDownloadURL() string {
 	if Version == "dev" || Version == "" {
 		return ""
 	}
-	return fmt.Sprintf("%s/%s/claw-bridge-linux-amd64", githubReleasesBase, Version)
+	return fmt.Sprintf("%s/%s/claw-bridge-linux-amd64", githubReleasesBase(), Version)
 }
 
 const (

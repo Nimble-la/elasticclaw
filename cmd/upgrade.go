@@ -34,11 +34,11 @@ func runUpgrade(cmd *cobra.Command, args []string) error {
 
 	current := Version
 	if current == "dev" {
-		return fmt.Errorf("cannot upgrade a dev build — download a release from https://github.com/elasticclaw/elasticclaw/releases")
+		return fmt.Errorf("cannot upgrade a dev build — download a release from %s", install.ReleasesURL())
 	}
 
 	// Find the latest release on the same track (stable→stable, beta→beta, etc.)
-	latest, err := latestReleaseOnTrack("elasticclaw", "elasticclaw", current)
+	latest, err := latestReleaseOnTrack(releaseOwner(), releaseName(), current)
 	if err != nil {
 		return fmt.Errorf("no releases found on track %s: %w", extractTrack(current), err)
 	}
@@ -148,12 +148,12 @@ func buildDownloadURL(version string) (string, error) {
 	case goos == "darwin" && goarch == "arm64":
 		suffix = "darwin-arm64"
 	default:
-		return "", fmt.Errorf("unsupported platform: %s/%s — download manually from https://github.com/elasticclaw/elasticclaw/releases", goos, goarch)
+		return "", fmt.Errorf("unsupported platform: %s/%s — download manually from %s", goos, goarch, install.ReleasesURL())
 	}
 
 	return fmt.Sprintf(
-		"https://github.com/elasticclaw/elasticclaw/releases/download/%s/elasticclaw-%s",
-		version, suffix,
+		"%s/%s/elasticclaw-%s",
+		install.ReleaseDownloadBase(), version, suffix,
 	), nil
 }
 
