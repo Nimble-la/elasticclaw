@@ -1,0 +1,42 @@
+# Daily fast-forward of this fork's `main` to elasticclaw/elasticclaw `main`.
+# `main` is a mirror: it never carries Nimble work, so a fast-forward always
+# applies. If it does not, someone committed to `main` and this job fails loudly.
+# Merging `main` into `development` stays a weekly, human-reviewed PR (NIMBLE.md).
+name: Upstream sync
+
+on:
+  schedule:
+    - cron: "0 9 * * *" # 06:00 Buenos Aires
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  fast-forward-main:
+    name: Fast-forward main
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Fast-forward main to upstream
+        run: |
+          git remote add upstream https://github.com/elasticclaw/elasticclaw.git
+          git fetch upstream main
+          before=$(git rev-parse HEAD)
+          git merge --ff-only upstream/main
+          after=$(git rev-parse HEAD)
+          if [ "$before" = "$after" ]; then
+            echo "main already matches upstream ($after)."
+            exit 0
+          fi
+          git push origin HEAD:main
+          echo "### main fast-forwarded" >> "$GITHUB_STEP_SUMMARY"
+          git log --oneline "$before..$after" >> "$GITHUB_STEP_SUMMARY"
