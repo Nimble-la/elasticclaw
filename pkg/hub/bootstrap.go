@@ -407,6 +407,29 @@ if model.startswith('fireworks/'):
             'compat': {'supportsTools': True, 'supportsUsageInStreaming': True},
         }],
     }
+if model.startswith('opencode-go/'):
+    # The opencode-go plugin's static catalog lags OpenCode Go (for example
+    # deepseek-v4.1-flash is missing), and an uncatalogued model fails with
+    # "Unknown model". Register the pinned model so any catalog id resolves;
+    # the plugin still adds the x-opencode-session header.
+    model_id = model.split('/', 1)[1]
+    config.setdefault('models', {})['mode'] = 'merge'
+    providers = config['models'].setdefault('providers', {})
+    providers['opencode-go'] = {
+        'baseUrl': 'https://opencode.ai/zen/go/v1',
+        'api': 'openai-completions',
+        'apiKey': '${OPENCODE_API_KEY}',
+        'models': [{
+            'id': model_id,
+            'name': model_id,
+            'reasoning': True,
+            'input': ['text'],
+            'cost': {'input': 0, 'output': 0, 'cacheRead': 0, 'cacheWrite': 0},
+            'contextWindow': 256000,
+            'maxTokens': 32768,
+            'compat': {'supportsTools': True, 'supportsUsageInStreaming': True},
+        }],
+    }
 config.setdefault('gateway', {})['bind'] = 'loopback'
 config['gateway']['port'] = 18789
 gw_password = os.environ.get('ELASTICCLAW_GATEWAY_PASSWORD', '')

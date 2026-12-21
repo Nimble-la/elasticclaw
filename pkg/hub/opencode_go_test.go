@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -116,5 +119,64 @@ func TestFetchOpencodeGoModelOptionsKeepsChatModels(t *testing.T) {
 	}
 	if !reflect.DeepEqual(options, want) {
 		t.Fatalf("options = %#v, want %#v", options, want)
+	}
+}
+
+// The opencode-go plugin catalog lags OpenCode Go, so bootstrap registers the
+// pinned model as a custom provider entry; without it OpenClaw answers
+// "Unknown model" for ids such as deepseek-v4.1-flash.
+func TestBuildOpenClawProviderConfigRegistersOpencodeGoModel(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not in PATH")
+	}
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not in PATH")
+	}
+	keys := []*types.LLMKeyConfig{{Name: "oc", Provider: opencodeGoProvider, Default: true}}
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".openclaw")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(configDir, "openclaw.json")
+	if err := os.WriteFile(configPath, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command("bash", "-c", buildOpenClawProviderConfig(keys, ""))
+	cmd.Env = append(os.Environ(), "HOME="+home, "OPENCLAW_DEFAULT_MODEL="+defaultOpencodeGoModel, "OPENCODE_API_KEY=oc-test")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("run config snippet: %v\n%s", err, out)
+	}
+
+	var patched struct {
+		Models struct {
+			Mode      string `json:"mode"`
+			Providers map[string]struct {
+				BaseURL string `json:"baseUrl"`
+				API     string `json:"api"`
+				APIKey  string `json:"apiKey"`
+				Models  []struct {
+					ID string `json:"id"`
+				} `json:"models"`
+			} `json:"providers"`
+		} `json:"models"`
+	}
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &patched); err != nil {
+		t.Fatalf("parse patched config: %v\n%s", err, data)
+	}
+	p, ok := patched.Models.Providers[opencodeGoProvider]
+	if patched.Models.Mode != "merge" || !ok {
+		t.Fatalf("models = %s", data)
+	}
+	if p.BaseURL != opencodeGoBaseURL || p.API != "openai-completions" || p.APIKey != "${OPENCODE_API_KEY}" {
+		t.Fatalf("opencode-go provider = %#v", p)
+	}
+	if len(p.Models) != 1 || p.Models[0].ID != "deepseek-v4.1-flash" {
+		t.Fatalf("opencode-go models = %#v", p.Models)
 	}
 }
