@@ -547,9 +547,6 @@ function AnalyticsCommandCenterInner({ canViewCosts = false }: { canViewCosts?: 
   return (
     <main className="h-full overflow-auto bg-background">
       <div className="mx-auto max-w-[1400px] space-y-5 p-5 lg:p-6">
-        <header>
-          <h1 className="text-2xl font-semibold tracking-tight">Analytics</h1>
-        </header>
         <FilterBar filters={filters} options={options} workspaces={workspaceNames} onChange={setFilters} />
         {error && <p className="text-sm text-destructive">{error}</p>}
 
@@ -584,10 +581,10 @@ function AnalyticsCommandCenterInner({ canViewCosts = false }: { canViewCosts?: 
               change={calculateDelta(effect?.ticketSuccessRate, effect?.prior?.ticketSuccessRate)}
             />
             <Kpi
-              label="Avg ticket to PR"
-              title="Average time from the ticket being created to the PR being opened (ready for review)."
-              value={formatDuration(stats?.ticketToPrMs.avgMs)}
-              change={calculateDelta(stats?.ticketToPrMs.avgMs, stats?.prior?.ticketToPrMs.avgMs)}
+              label="Avg factory time"
+              title="Average time per ticket from its first run until the PR opens, stalls and retries included. Time in the backlog and tickets without a PR are not counted."
+              value={formatDuration(stats?.factoryTimeMs?.avgMs)}
+              change={calculateDelta(stats?.factoryTimeMs?.avgMs, stats?.prior?.factoryTimeMs?.avgMs)}
             />
             <Kpi
               label="Avg ready→merge"
