@@ -36,6 +36,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/elasticclaw/elasticclaw/internal/webui"
+	"github.com/elasticclaw/elasticclaw/pkg/hub/aichat"
 
 	"github.com/elasticclaw/elasticclaw/pkg/cliversion"
 	"github.com/elasticclaw/elasticclaw/pkg/hub/artifact"
@@ -74,6 +75,7 @@ type Server struct {
 	identity  *HubIdentity
 	mux       *http.ServeMux
 	artifacts artifact.Store
+	dataDir   string
 
 	mu    sync.RWMutex
 	claws map[string]*clawConn // claw_id -> conn
@@ -699,6 +701,7 @@ func NewServer(addr, dbPath, identityDir string, hubCfg *types.HubConfig) (*Serv
 		hubCfg:                   hubCfg,
 		identity:                 id,
 		artifacts:                artifacts,
+		dataDir:                  identityDir,
 		claws:                    make(map[string]*clawConn),
 		users:                    make(map[string]*userConn),
 		gatewayRestartCounts:     make(map[string]int),
@@ -797,6 +800,8 @@ func (s *Server) Run(opts ...RunOptions) error {
 }
 
 func (s *Server) run(ctx context.Context, opts ...RunOptions) error {
+	stopAIChatRetention := s.startAIChatRetention(ctx)
+	defer stopAIChatRetention()
 	s.goBG("workflow v2 worker", func() { s.runWorkflowV2Worker(ctx) })
 	s.goBG("workflow v2 github reconciler", func() { s.runWorkflowV2GitHubReconciler(ctx) })
 	noWebUI := len(opts) > 0 && opts[0].NoWebUI
@@ -839,6 +844,7 @@ func (s *Server) run(ctx context.Context, opts ...RunOptions) error {
 		// ListenAndServe returns as soon as Shutdown starts. Wait for it to
 		// finish draining active requests before closing their database.
 		<-shutdownDone
+		stopAIChatRetention()
 		// Stop the notifier loops, cron schedulers, and dependency watcher
 		// before the DB closes: a tick in flight could otherwise complete an
 		// external send and then fail the delivery-row insert (or scheduled
@@ -879,6 +885,9 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/auth/login", s.handleWebLogin)
 	mux.HandleFunc("/api/auth/logout", s.handleWebLogout)
 	mux.HandleFunc("/api/auth/me", s.withWebAuth(s.handleWebMe))
+	mux.Handle("/api/ai-chat/", aichat.Routes(s.aiChatDeps()))
+	mux.Handle("GET /artifacts/{slug}/raw", aichat.RawArtifactRoutes(s.aiChatDeps()))
+	mux.Handle("GET /artifact-templates/{id}/preview", aichat.RawArtifactRoutes(s.aiChatDeps()))
 	mux.HandleFunc("/api/auth/config", s.handleAuthConfig)               // public — no auth required
 	mux.HandleFunc("/api/auth/github/client-id", s.handleGitHubClientID) // public
 	mux.HandleFunc("/api/auth/github/exchange", s.handleGitHubOAuthExchange)
@@ -1592,6 +1601,10 @@ func (s *Server) serveWebUI(mux *http.ServeMux, staticFS fs.FS) {
 				serveFile(w, r, workspacePath)
 				return
 			}
+		}
+		if artifactPath, ok := aichat.ArtifactStaticPath(p); ok {
+			serveFile(w, r, artifactPath)
+			return
 		}
 		// Unknown path — serve root index.html (SPA fallback)
 		serveFile(w, r, "index.html")

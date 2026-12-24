@@ -26,9 +26,12 @@ if [ -z "$SECTIONS" ]; then
 fi
 
 # Expected paths that must exist for the settings route, plus the shell's own
-# routes: analytics, and the placeholder the hub serves for every agent page.
+# routes: analytics, chat, the standalone artifact page, and the placeholder
+# the hub serves for every agent page.
 EXPECTED_PATHS=(
   "analytics/index.html"
+  "chat/index.html"
+  "artifacts/index.html"
   "agents/_agent/index.html"
   "settings/index.html"
   "settings/_workspace/index.html"
