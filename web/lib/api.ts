@@ -24,6 +24,7 @@ import type {
   WorkflowV2RunsResponse,
 } from "./types"
 import { getHubUrl, setHubUrl } from "./hub-url"
+import { loginRedirectPath } from "./auth-redirect"
 import { getAuthToken, requestAuthToken, clearAuthTokens } from "./auth-storage"
 
 // Token is resolved once and cached.
@@ -126,7 +127,7 @@ async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
 function handleSessionExpired<T>(): Promise<T> {
   clearConfig()
   if (typeof window !== "undefined" && !window.location.pathname.startsWith("/login")) {
-    window.location.href = "/login"
+    window.location.href = loginRedirectPath(window.location.pathname)
     // Return a never-resolving promise to prevent the error from propagating
     // and triggering the "Cannot reach hub" error screen before navigation completes
     return new Promise(() => {})
@@ -606,6 +607,231 @@ export async function addBetaTester(login: string): Promise<BetaTester> {
 
 export async function removeBetaTester(login: string): Promise<void> {
   return apiFetch<void>(`/api/settings/beta-testers/${encodeURIComponent(login)}`, { method: "DELETE" })
+}
+
+export interface AIChatSource {
+  kind: string
+  name: string
+  status: string
+  detail?: string
+  error?: string
+  checkedAt?: string
+  access?: "read" | "read_create_ticket"
+}
+
+export interface AIChatTemplate {
+  id: string
+  name: string
+  description: string
+  when?: string
+  previewUrl?: string
+}
+export type AIChatDesignSystemStatus = "ok" | "invalid" | "absent"
+export interface AIChatArtifactKit {
+  designSystem: { status: AIChatDesignSystemStatus; error?: string }
+  templates: AIChatTemplate[]
+  warnings: string[]
+}
+
+export function fetchAIChatArtifactKit(workspace: string, signal?: AbortSignal): Promise<AIChatArtifactKit> {
+  const query = new URLSearchParams({ workspace })
+  return apiFetch(`/api/ai-chat/artifact-kit?${query}`, { signal })
+}
+
+export interface AIChatSources {
+  artifactKit?: AIChatArtifactKit
+  actions?: AIChatAction[]
+  ticket?: AIChatTicketTarget
+  configured: boolean
+  error?: string
+  workspaces: string[]
+  workspace: string
+  sources: AIChatSource[]
+  /** Card samples per mode, from ai_chat.yaml. */
+  examples?: Partial<Record<"explore_idea" | "validate_hypothesis" | "ask_the_data" | "write_brief", string>>
+  /** Starter prompts for a new chat, from ai_chat.yaml. */
+  suggestions?: string[]
+}
+
+export function fetchAIChatSources(workspace = "", refresh = false): Promise<AIChatSources> {
+  const query = new URLSearchParams()
+  if (workspace) query.set("workspace", workspace)
+  if (refresh) query.set("refresh", "1")
+  return apiFetch<AIChatSources>(`/api/ai-chat/sources${query.size ? `?${query}` : ""}`)
+}
+
+export interface AIChatThread {
+  artifactCount?: number
+  ticket?: string
+  id: string
+  workspace: string
+  title: string
+  mode: string
+  createdAt: number
+  updatedAt: number
+  archivedAt: number | null
+}
+export type AIChatAction = "artifact" | "ticket"
+export type AIChatBlock = { id: string; at: number } & (
+  | { type: "stat_tiles"; data: { tiles: { label: string; value: string; caption?: string }[] } }
+  | { type: "callout"; data: { tone: "info" | "warning" | "success"; title?: string; text: string } }
+  | { type: "table"; data: { columns: string[]; rows: string[][] } }
+  | { type: "actions"; actions: AIChatAction[]; ticket?: AIChatTicketTarget }
+  | { type: "action"; kind: "ticket"; state: "working" | "created" | "failed"; card: AIChatTicketCard }
+  | { type: "action"; kind: "artifact"; state: "working" | "created" | "failed"; card: AIChatArtifactCard }
+)
+export interface AIChatTicketTarget { tracker: string; verb: string; team: string; state?: string; labels?: string[] }
+// confirmUnknown is the attemptId of the unknown outcome the user checked.
+export interface AIChatTicketRequest { kind: "ticket"; actionKey?: string; title?: string; body?: string; artifactId?: string; confirmUnknown?: string }
+export type AIChatActionRequest = AIChatArtifactRequest | AIChatTicketRequest
+export interface AIChatTicketCard extends AIChatTicketTarget {
+  attemptId?: string
+  confirmedUnknown?: string
+  actionKey?: string
+  outcomeUnknown?: boolean
+  dismissed?: boolean
+  failureHeadline?: string
+  title: string
+  body: string
+  summary: string
+  artifactId?: string
+  identifier?: string
+  url?: string
+  artifact?: { slug: string; title: string; shareUrl: string }
+  artifactDeleted?: boolean
+  error?: string
+}
+export interface AIChatArtifactRequest { kind: "artifact"; artifactId?: string; title?: string; brief?: string; template?: string }
+export interface AIChatArtifactCard {
+  template?: string
+  templateName?: string
+  notices?: string[]
+  deleted?: boolean
+  artifactId?: string
+  title: string
+  brief?: string
+  slug?: string
+  version?: number
+  bytes?: number
+  lines?: number
+  error?: string
+  shareUrl?: string
+}
+export interface AIChatArtifact {
+  template?: string
+  templateName?: string
+  slug: string
+  title: string
+  ownerLogin: string
+  version: number
+  currentVersion: number
+  bytes: number
+  createdAt: number
+  rawUrl: string
+  downloadUrl: string
+  shareUrl: string
+}
+export function fetchAIChatArtifact(slug: string, version?: number, signal?: AbortSignal): Promise<AIChatArtifact> {
+  return apiFetch(`/api/ai-chat/artifacts/${encodeURIComponent(slug)}${version ? `?v=${version}` : ""}`, { signal })
+}
+export async function streamAIChatAction(id: string, action: AIChatActionRequest, signal: AbortSignal, onEvent: (event: string, data: Record<string, unknown>) => void, turnKey?: string): Promise<void> {
+  const token = await resolveToken()
+  const response = await fetch(`${getHubUrl()}/api/ai-chat/threads/${encodeURIComponent(id)}/actions${turnQuery(turnKey)}`, {
+    method: "POST", signal,
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Accept: "text/event-stream" },
+    body: JSON.stringify(action),
+  })
+  if (response.status === 401) return handleSessionExpired<void>()
+  if (!response.ok) throw new ApiError((await response.text()).trim() || "Unable to start action.", response.status)
+  if (!response.body) throw new Error("Streaming is unavailable.")
+  const { readAIChatEvents } = await import("./ai-chat-stream")
+  await readAIChatEvents(response.body, onEvent)
+}
+export interface AIChatQuestion {
+  id: string
+  prompt: string
+  label?: string
+  kind: "single" | "multi"
+  options: { label: string; detail?: string }[]
+  other: boolean
+}
+export interface AIChatInterview {
+  questionSetId: string
+  title: string
+  steps: { questions: AIChatQuestion[]; skippable: boolean }[]
+  answered: boolean
+}
+export interface AIChatAnswer { questionId: string; choices: string[]; other?: string }
+export interface AIChatStepAnswers { skipped: boolean; answers: AIChatAnswer[] }
+export interface AIChatAnswers { questionSetId: string; steps: AIChatStepAnswers[] }
+export interface AIChatAnswersSummary {
+  questionSetId: string
+  title: string
+  answers: { question: string; answer: string }[]
+  skipped: number
+}
+export interface AIChatMessage {
+  blocks?: AIChatBlock[]
+  interview?: AIChatInterview | AIChatAnswersSummary
+  id: string
+  threadId: string
+  seq: number
+  role: "user" | "assistant"
+  content: string
+  model: string
+  inputTokens: number
+  outputTokens: number
+  status: string
+  createdAt: number
+}
+export interface AIChatConversation { thread: AIChatThread; messages: AIChatMessage[] }
+export function createAIChatThread(workspace: string, mode: string, signal?: AbortSignal): Promise<AIChatThread> {
+  return apiFetch("/api/ai-chat/threads", { method: "POST", body: JSON.stringify({ workspace, mode }), signal })
+}
+export function fetchAIChatThread(id: string, signal?: AbortSignal): Promise<AIChatConversation> {
+  return apiFetch(`/api/ai-chat/threads/${encodeURIComponent(id)}`, { signal })
+}
+export function dismissAIChatTicketAttempt(id: string, attemptId: string): Promise<void> {
+  return apiFetch(`/api/ai-chat/threads/${encodeURIComponent(id)}/ticket-attempts/${encodeURIComponent(attemptId)}/dismiss`, { method: "POST" })
+}
+function turnQuery(turnKey?: string) {
+  return turnKey ? `?turn=${encodeURIComponent(turnKey)}` : ""
+}
+export function cancelAIChatTurn(id: string, turnKey?: string): Promise<void> {
+  return apiFetch(`/api/ai-chat/threads/${encodeURIComponent(id)}/cancel${turnQuery(turnKey)}`, { method: "POST" })
+}
+export async function streamAIChatTurn(id: string, text: string, retry: boolean, signal: AbortSignal, onEvent: (event: string, data: Record<string, unknown>) => void, answers?: AIChatAnswers, turnKey?: string, retryOf?: string, artifactTemplate?: string): Promise<void> {
+  const token = await resolveToken()
+  const response = await fetch(`${getHubUrl()}/api/ai-chat/threads/${encodeURIComponent(id)}/messages${turnQuery(turnKey)}`, {
+    method: "POST", signal,
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Accept: "text/event-stream" },
+    body: JSON.stringify({ ...(answers ? { answers } : retryOf ? { text, retry, retryOf } : { text, retry }), ...(artifactTemplate ? { artifactTemplate } : {}) }),
+  })
+  if (response.status === 401) return handleSessionExpired<void>()
+  if (!response.ok) throw new ApiError((await response.text()).trim() || "Unable to send message.", response.status)
+  if (!response.body) throw new Error("Streaming is unavailable.")
+  const { readAIChatEvents } = await import("./ai-chat-stream")
+  await readAIChatEvents(response.body, onEvent)
+}
+
+export interface AIChatArtifactListItem {
+  id: string
+  slug: string
+  title: string
+  currentVersion: number
+  threadId: string
+  threadTitle: string
+  updatedAt: number
+  url: string
+}
+export function fetchAIChatThreads(signal?: AbortSignal): Promise<AIChatThread[]> {
+  return apiFetch("/api/ai-chat/threads", { signal })
+}
+export function fetchAIChatArtifacts(signal?: AbortSignal): Promise<AIChatArtifactListItem[]> {
+  return apiFetch("/api/ai-chat/artifacts", { signal })
+}
+export function deleteAIChatArtifact(slug: string): Promise<void> {
+  return apiFetch(`/api/ai-chat/artifacts/${encodeURIComponent(slug)}`, { method: "DELETE" })
 }
 
 export interface PersonalApiToken {

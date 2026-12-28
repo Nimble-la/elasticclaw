@@ -36,11 +36,13 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/elasticclaw/elasticclaw/internal/webui"
+	"github.com/elasticclaw/elasticclaw/pkg/hub/aichat"
 
 	"github.com/elasticclaw/elasticclaw/pkg/cliversion"
 	"github.com/elasticclaw/elasticclaw/pkg/hub/artifact"
 	"github.com/elasticclaw/elasticclaw/pkg/hub/notify"
 	"github.com/elasticclaw/elasticclaw/pkg/hub/pipeline"
+	"github.com/elasticclaw/elasticclaw/pkg/install"
 	daytona "github.com/elasticclaw/elasticclaw/pkg/provider/daytona"
 	exedevProvider "github.com/elasticclaw/elasticclaw/pkg/provider/exedev"
 	replicatedpkg "github.com/elasticclaw/elasticclaw/pkg/provider/replicated"
@@ -73,6 +75,7 @@ type Server struct {
 	identity  *HubIdentity
 	mux       *http.ServeMux
 	artifacts artifact.Store
+	dataDir   string
 
 	mu    sync.RWMutex
 	claws map[string]*clawConn // claw_id -> conn
@@ -699,6 +702,7 @@ func NewServer(addr, dbPath, identityDir string, hubCfg *types.HubConfig) (*Serv
 		hubCfg:                   hubCfg,
 		identity:                 id,
 		artifacts:                artifacts,
+		dataDir:                  identityDir,
 		claws:                    make(map[string]*clawConn),
 		users:                    make(map[string]*userConn),
 		gatewayRestartCounts:     make(map[string]int),
@@ -797,6 +801,8 @@ func (s *Server) Run(opts ...RunOptions) error {
 }
 
 func (s *Server) run(ctx context.Context, opts ...RunOptions) error {
+	stopAIChatRetention := s.startAIChatRetention(ctx)
+	defer stopAIChatRetention()
 	s.goBG("workflow v2 worker", func() { s.runWorkflowV2Worker(ctx) })
 	s.goBG("workflow v2 github reconciler", func() { s.runWorkflowV2GitHubReconciler(ctx) })
 	noWebUI := len(opts) > 0 && opts[0].NoWebUI
@@ -839,6 +845,7 @@ func (s *Server) run(ctx context.Context, opts ...RunOptions) error {
 		// ListenAndServe returns as soon as Shutdown starts. Wait for it to
 		// finish draining active requests before closing their database.
 		<-shutdownDone
+		stopAIChatRetention()
 		// Stop the notifier loops, cron schedulers, and dependency watcher
 		// before the DB closes: a tick in flight could otherwise complete an
 		// external send and then fail the delivery-row insert (or scheduled
@@ -879,6 +886,9 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/auth/login", s.handleWebLogin)
 	mux.HandleFunc("/api/auth/logout", s.handleWebLogout)
 	mux.HandleFunc("/api/auth/me", s.withWebAuth(s.handleWebMe))
+	mux.Handle("/api/ai-chat/", aichat.Routes(s.aiChatDeps()))
+	mux.Handle("GET /artifacts/{slug}/raw", aichat.RawArtifactRoutes(s.aiChatDeps()))
+	mux.Handle("GET /artifact-templates/{id}/preview", aichat.RawArtifactRoutes(s.aiChatDeps()))
 	mux.HandleFunc("/api/auth/config", s.handleAuthConfig)               // public — no auth required
 	mux.HandleFunc("/api/auth/github/client-id", s.handleGitHubClientID) // public
 	mux.HandleFunc("/api/auth/github/exchange", s.handleGitHubOAuthExchange)
@@ -1579,12 +1589,23 @@ func (s *Server) serveWebUI(mux *http.ServeMux, staticFS fs.FS) {
 				return
 			}
 		}
+		if agentStaticPath(p) {
+			if f, err := staticFS.Open(agentStaticPlaceholder); err == nil {
+				f.Close()
+				serveFile(w, r, agentStaticPlaceholder)
+				return
+			}
+		}
 		if workspacePath, ok := settingsWorkspaceStaticPath(p); ok {
 			if f, err := staticFS.Open(workspacePath); err == nil {
 				f.Close()
 				serveFile(w, r, workspacePath)
 				return
 			}
+		}
+		if artifactPath, ok := aichat.ArtifactStaticPath(p); ok {
+			serveFile(w, r, artifactPath)
+			return
 		}
 		// Unknown path — serve root index.html (SPA fallback)
 		serveFile(w, r, "index.html")
@@ -1594,6 +1615,16 @@ func (s *Server) serveWebUI(mux *http.ServeMux, staticFS fs.FS) {
 	// and on the API endpoints (withAuth middleware).
 	// Static HTML/JS/CSS files don't contain secrets so no server-side gate needed.
 	mux.Handle("/", fileServer)
+}
+
+// agentStaticPlaceholder is the one page the static export emits for the
+// per-agent route. Agent ids only exist at runtime, so every /agents/{id}
+// request is served this file and the client reads the id from the URL.
+const agentStaticPlaceholder = "agents/_agent/index.html"
+
+func agentStaticPath(requestPath string) bool {
+	parts := strings.Split(strings.Trim(requestPath, "/"), "/")
+	return len(parts) == 2 && parts[0] == "agents" && parts[1] != ""
 }
 
 func settingsWorkspaceStaticPath(requestPath string) (string, bool) {
@@ -7142,7 +7173,8 @@ func holdStartingOnTransientVMStatus(clawStatus string) string {
 
 // ─── Bootstrap ────────────────────────────────────────────────────────────────
 
-const githubReleasesBase = "https://github.com/elasticclaw/elasticclaw/releases/download"
+// githubReleasesBase is the release asset base of install.ReleaseRepo.
+func githubReleasesBase() string { return install.ReleaseDownloadBase() }
 
 // Version is set by cmd at startup so the hub can construct versioned download URLs.
 var Version = "dev"
@@ -7158,7 +7190,7 @@ func (s *Server) bridgeDownloadURL() string {
 	if Version == "dev" || Version == "" {
 		return ""
 	}
-	return fmt.Sprintf("%s/%s/claw-bridge-linux-amd64", githubReleasesBase, Version)
+	return fmt.Sprintf("%s/%s/claw-bridge-linux-amd64", githubReleasesBase(), Version)
 }
 
 const (

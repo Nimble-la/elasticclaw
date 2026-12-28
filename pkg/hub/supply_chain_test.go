@@ -86,9 +86,9 @@ func TestBridgeChecksumCache(t *testing.T) {
 	previous := http.DefaultClient
 	http.DefaultClient = &http.Client{Transport: checksumTransport(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.String() {
-		case githubReleasesBase + "/v1/checksums.txt":
+		case githubReleasesBase() + "/v1/checksums.txt":
 			calls.Add(1)
-		case githubReleasesBase + "/v1/checksums.txt.minisig":
+		case githubReleasesBase() + "/v1/checksums.txt.minisig":
 			return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
 		default:
 			t.Errorf("unexpected URL %s", r.URL)
@@ -98,7 +98,7 @@ func TestBridgeChecksumCache(t *testing.T) {
 	defer func() { http.DefaultClient = previous }()
 	s := &Server{hubCfg: &types.HubConfig{}}
 	for i := 0; i < 2; i++ {
-		got, err := s.bridgeSHA256(context.Background(), githubReleasesBase+"/v1/claw-bridge-linux-amd64")
+		got, err := s.bridgeSHA256(context.Background(), githubReleasesBase()+"/v1/claw-bridge-linux-amd64")
 		if err != nil || got != digest {
 			t.Fatalf("got %s, %v", got, err)
 		}
@@ -109,7 +109,7 @@ func TestBridgeChecksumCache(t *testing.T) {
 	if install.ReleaseMinisignPublicKey == "" {
 		// Strict mode must not trust checksums that no signature authenticates.
 		s.hubCfg.Security.StrictSupplyChain = true
-		if _, err := s.bridgeSHA256(context.Background(), githubReleasesBase+"/v1/claw-bridge-linux-amd64"); err == nil || !strings.Contains(err.Error(), "not signature-verified") {
+		if _, err := s.bridgeSHA256(context.Background(), githubReleasesBase()+"/v1/claw-bridge-linux-amd64"); err == nil || !strings.Contains(err.Error(), "not signature-verified") {
 			t.Fatalf("strict mode accepted unsigned checksums: %v", err)
 		}
 	}
@@ -119,14 +119,14 @@ func TestBridgeChecksumFailureIsCachedBriefly(t *testing.T) {
 	var calls atomic.Int32
 	previous := http.DefaultClient
 	http.DefaultClient = &http.Client{Transport: checksumTransport(func(r *http.Request) (*http.Response, error) {
-		if r.URL.String() == githubReleasesBase+"/v1/checksums.txt" {
+		if r.URL.String() == githubReleasesBase()+"/v1/checksums.txt" {
 			calls.Add(1)
 		}
 		return &http.Response{StatusCode: http.StatusBadGateway, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
 	})}
 	defer func() { http.DefaultClient = previous }()
 	s := &Server{hubCfg: &types.HubConfig{}}
-	ref := githubReleasesBase + "/v1/claw-bridge-linux-amd64"
+	ref := githubReleasesBase() + "/v1/claw-bridge-linux-amd64"
 	for i := 0; i < 3; i++ {
 		if _, err := s.resolveBridgeSHA256(context.Background(), ref); err == nil {
 			t.Fatal("accepted failed checksum fetch")
@@ -361,7 +361,7 @@ func TestStrictFlakeWithoutLockRejectsCreate(t *testing.T) {
 
 func TestInvalidBridgeChecksumsSignatureFailsWithoutStrictMode(t *testing.T) {
 	s := &Server{hubCfg: &types.HubConfig{}}
-	ref := githubReleasesBase + "/v1/claw-bridge-linux-amd64"
+	ref := githubReleasesBase() + "/v1/claw-bridge-linux-amd64"
 	s.bridgeChecksums = map[string]bridgeChecksumEntry{ref: {
 		err:     fmt.Errorf("%w: invalid minisign message signature", install.ErrInvalidChecksumsSignature),
 		expires: time.Now().Add(time.Minute),
