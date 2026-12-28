@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/elasticclaw/elasticclaw/pkg/hub/aichat/llm"
 	"github.com/elasticclaw/elasticclaw/pkg/types"
 )
 
@@ -178,5 +179,30 @@ func TestBuildOpenClawProviderConfigRegistersOpencodeGoModel(t *testing.T) {
 	}
 	if len(p.Models) != 1 || p.Models[0].ID != "deepseek-v4.1-flash" {
 		t.Fatalf("opencode-go models = %#v", p.Models)
+	}
+}
+
+func TestAIChatSendsOpencodeSessionHeader(t *testing.T) {
+	for provider, want := range map[string]bool{"opencode-go": true, "openai": false} {
+		var session string
+		api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			session = r.Header.Get(opencodeSessionHeader)
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+		}))
+		defer api.Close()
+
+		s := &Server{hubCfg: &types.HubConfig{LLMKeys: types.LLMKeysList{{Name: "k", Provider: provider, APIKey: "test-key"}}}}
+		p, err := s.aiChatProvider("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := p.(*llm.OpenAI)
+		client.Endpoint = api.URL
+		if _, err := client.Stream(t.Context(), llm.Request{Messages: []llm.Message{{Role: "user", Content: "hi"}}}, func(string) error { return nil }); err != nil {
+			t.Fatalf("%s: %v", provider, err)
+		}
+		if got := strings.HasPrefix(session, "elasticclaw-"); got != want {
+			t.Fatalf("%s: %s = %q", provider, opencodeSessionHeader, session)
+		}
 	}
 }

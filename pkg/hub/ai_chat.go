@@ -124,6 +124,9 @@ func (s *Server) aiChatProvider(name string) (llm.Provider, error) {
 		return &llm.Anthropic{Client: client}, nil
 	}
 	client.Endpoint = strings.TrimRight(choice.Provider.BaseURL, "/") + "/chat/completions"
+	if choice.Provider.SessionHeader {
+		client.Headers = map[string]string{opencodeSessionHeader: newOpencodeSessionID()}
+	}
 	return &llm.OpenAI{Client: client}, nil
 }
 

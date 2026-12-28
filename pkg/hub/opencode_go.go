@@ -28,9 +28,11 @@ func setOpenAICompatibleHeaders(req *http.Request, provider openAICompatibleProv
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	if provider.SessionHeader {
 		// Hub calls are one-shot (a chat turn or a summary), so each gets its own session.
-		req.Header.Set(opencodeSessionHeader, "elasticclaw-"+uuid.NewString())
+		req.Header.Set(opencodeSessionHeader, newOpencodeSessionID())
 	}
 }
+
+func newOpencodeSessionID() string { return "elasticclaw-" + uuid.NewString() }
 
 // fetchOpencodeGoModelOptions lists the chat models of the OpenCode Go catalog
 // from GET /models, in the order the gateway returns them.
