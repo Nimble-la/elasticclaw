@@ -1260,11 +1260,17 @@ func TestSessionModelDuringReconnectReapplyKeepsNewestIntent(t *testing.T) {
 	oldConn.CloseNow()
 
 	reapplied, releaseInstall := make(chan struct{}), make(chan struct{})
+	var reapplyOnce sync.Once
 	gs := newSiteSession(fg, t, &ackRecorder{}, "session-1")
 	gs.conn, gs.ready = oldConn, true
 	gs.setOnModelAck(func(ack types.SessionModelAck) {
 		if ack.Source == types.SessionModelSourceReapply {
-			close(reapplied)
+			first := false
+			reapplyOnce.Do(func() { first = true; close(reapplied) })
+			if !first {
+				t.Errorf("second reapply ack: %+v", ack)
+				return
+			}
 			<-releaseInstall
 		}
 	})
@@ -1514,11 +1520,17 @@ func TestTurnFallbackDuringReconnectResetsNewSession(t *testing.T) {
 	mustApply(t, gs, modelGPT4o, gen)
 
 	reapplied, releaseInstall := make(chan struct{}), make(chan struct{})
+	var reapplyOnce sync.Once
 	turnAcks := make(chan types.SessionModelAck, 4)
 	gs.setOnModelAck(func(ack types.SessionModelAck) {
 		switch ack.Source {
 		case types.SessionModelSourceReapply:
-			close(reapplied)
+			first := false
+			reapplyOnce.Do(func() { first = true; close(reapplied) })
+			if !first {
+				t.Errorf("second reapply ack: %+v", ack)
+				return
+			}
 			<-releaseInstall
 		case types.SessionModelSourceTurn:
 			turnAcks <- ack

@@ -480,7 +480,7 @@ func startControlTask(t *testing.T, gs *gatewaySession, taskID string) (*bridgeC
 	t.Helper()
 	store := openTestBridgeControlStore(t)
 	binding := workflowControlBinding{RunID: "run-" + taskID, AttemptID: "attempt-" + taskID}
-	supervisor := newControlSupervisor(context.Background(), "ws://invalid", "claw", "token", bridgeRegistration(true), store)
+	supervisor := newTestControlSupervisor(t, store)
 	supervisor.binding = &binding
 	supervisor.snapshot = &typesv2.WorkflowSnapshot{RunID: binding.RunID, AttemptID: binding.AttemptID, StateVersion: 4}
 	supervisor.setGatewaySession(gs)
