@@ -547,7 +547,7 @@ func selectAIConfigProvider(llmKeys types.LLMKeysList, defaultModel string) (*ai
 	if anthropicKey != nil {
 		return &aiConfigProviderChoice{Key: anthropicKey, Anthropic: true}, nil
 	}
-	for _, provider := range []string{"openai", "codex", "grok", "fireworks", "groq", "deepseek", "ollama"} {
+	for _, provider := range []string{"openai", "codex", "grok", "fireworks", "groq", "deepseek", "ollama", opencodeGoProvider} {
 		if key := openAIKeys[provider]; key != nil {
 			return &aiConfigProviderChoice{
 				Key:      key,
@@ -559,9 +559,9 @@ func selectAIConfigProvider(llmKeys types.LLMKeysList, defaultModel string) (*ai
 
 	availableProviders := uniqueProviders(llmKeys)
 	if defaultProvider != "" {
-		return nil, fmt.Errorf("no supported LLM key configured for default_model provider %q (supported providers: anthropic, openai, codex, grok, fireworks, groq, deepseek, ollama; configured: %s)", defaultProvider, strings.Join(availableProviders, ", "))
+		return nil, fmt.Errorf("no supported LLM key configured for default_model provider %q (supported providers: anthropic, openai, codex, grok, fireworks, groq, deepseek, ollama, opencode-go; configured: %s)", defaultProvider, strings.Join(availableProviders, ", "))
 	}
-	return nil, fmt.Errorf("no supported LLM key configured (supported providers: anthropic, openai, codex, grok, fireworks, groq, deepseek, ollama; configured: %s)", strings.Join(availableProviders, ", "))
+	return nil, fmt.Errorf("no supported LLM key configured (supported providers: anthropic, openai, codex, grok, fireworks, groq, deepseek, ollama, opencode-go; configured: %s)", strings.Join(availableProviders, ", "))
 }
 
 func llmKeyHasRequiredAPIKey(key *types.LLMKeyConfig) bool {
@@ -573,7 +573,7 @@ func llmKeyHasRequiredAPIKey(key *types.LLMKeyConfig) bool {
 
 func isOpenAICompatibleConfigProvider(provider string) bool {
 	switch provider {
-	case "openai", "codex", "grok", "fireworks", "groq", "deepseek", "ollama":
+	case "openai", "codex", "grok", "fireworks", "groq", "deepseek", "ollama", opencodeGoProvider:
 		return true
 	default:
 		return false
@@ -605,6 +605,8 @@ func aiConfigModelForKey(key *types.LLMKeyConfig, defaultModel string) string {
 		return "deepseek/deepseek-chat"
 	case "ollama":
 		return "ollama/qwen2.5-coder:1.5b"
+	case opencodeGoProvider:
+		return defaultOpencodeGoModel
 	default:
 		return defaultModel
 	}
@@ -729,8 +731,7 @@ func streamOpenAI(ctx context.Context, provider openAICompatibleProvider, apiKey
 	if err != nil {
 		return err
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+apiKey)
+	setOpenAICompatibleHeaders(httpReq, provider, apiKey)
 
 	resp, err := http.DefaultClient.Do(httpReq)
 	if err != nil {
@@ -885,8 +886,7 @@ func callOpenAI(provider openAICompatibleProvider, apiKey, systemPrompt string, 
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+apiKey)
+	setOpenAICompatibleHeaders(req, provider, apiKey)
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

@@ -42,7 +42,7 @@ func (s *Server) modelOptionsByProvider(ctx context.Context, apiKeys map[string]
 		out[provider] = options
 		mu.Unlock()
 	}
-	wg.Add(3)
+	wg.Add(4)
 	go func() {
 		defer wg.Done()
 		set("fireworks", s.fireworksModelOptions(ctx, apiKeys["fireworks"]))
@@ -54,6 +54,10 @@ func (s *Server) modelOptionsByProvider(ctx context.Context, apiKeys map[string]
 	go func() {
 		defer wg.Done()
 		set("openai", s.cachedProviderModelOptions(ctx, "openai", apiKeys["openai"], "Custom OpenAI model", s.fetchOpenAIModelOptions))
+	}()
+	go func() {
+		defer wg.Done()
+		set(opencodeGoProvider, s.cachedProviderModelOptions(ctx, opencodeGoProvider, apiKeys[opencodeGoProvider], "Custom OpenCode Go model", s.fetchOpencodeGoModelOptions))
 	}()
 	wg.Wait()
 	return out

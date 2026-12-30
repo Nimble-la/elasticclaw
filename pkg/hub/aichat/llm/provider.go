@@ -58,6 +58,8 @@ type Client struct {
 	Endpoint  string
 	APIKey    string
 	ModelName string
+	// Headers are extra provider-specific request headers.
+	Headers map[string]string
 }
 
 func (c Client) Model() string { return c.ModelName }
@@ -78,6 +80,9 @@ func (c Client) stream(ctx context.Context, body any, anthropic bool, consume fu
 		req.Header.Set("anthropic-version", "2023-06-01")
 	} else if c.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	}
+	for name, value := range c.Headers {
+		req.Header.Set(name, value)
 	}
 	client := c.HTTP
 	if client == nil {

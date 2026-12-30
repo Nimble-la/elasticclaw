@@ -377,7 +377,7 @@ func summarizeFailureWithLLM(ctx context.Context, sanitizedReason string, llmKey
 	switch key.Provider {
 	case "anthropic":
 		return callAnthropicModel(ctx, key.APIKey, stripProviderPrefix(model), systemPrompt, msgs, 700)
-	case "openai", "codex", "grok", "fireworks", "groq", "deepseek", "ollama":
+	case "openai", "codex", "grok", "fireworks", "groq", "deepseek", "ollama", opencodeGoProvider:
 		return callOpenAICompatible(ctx, openAICompatibleConfig(key.Provider), key.APIKey, stripProviderPrefix(model), systemPrompt, msgs)
 	default:
 		return "", fmt.Errorf("unsupported LLM provider %q", key.Provider)
@@ -411,7 +411,7 @@ func selectFailureSummaryModel(llmKeys types.LLMKeysList, defaultModel string) (
 
 func isFailureSummaryProvider(provider string) bool {
 	switch provider {
-	case "anthropic", "openai", "codex", "grok", "fireworks", "groq", "deepseek", "ollama":
+	case "anthropic", "openai", "codex", "grok", "fireworks", "groq", "deepseek", "ollama", opencodeGoProvider:
 		return true
 	default:
 		return false
@@ -442,6 +442,8 @@ func modelForFailureSummary(key *types.LLMKeyConfig, defaultModel string) string
 		return "deepseek/deepseek-chat"
 	case "ollama":
 		return "ollama/qwen2.5-coder:1.5b"
+	case opencodeGoProvider:
+		return defaultOpencodeGoModel
 	default:
 		return defaultModel
 	}
@@ -458,6 +460,8 @@ func stripProviderPrefix(model string) string {
 type openAICompatibleProvider struct {
 	Name    string
 	BaseURL string
+	// SessionHeader sends x-opencode-session, which OpenCode Go requires.
+	SessionHeader bool
 }
 
 func openAICompatibleConfig(provider string) openAICompatibleProvider {
@@ -470,6 +474,8 @@ func openAICompatibleConfig(provider string) openAICompatibleProvider {
 		return openAICompatibleProvider{Name: "Grok", BaseURL: "https://api.x.ai/v1"}
 	case "deepseek":
 		return openAICompatibleProvider{Name: "DeepSeek", BaseURL: "https://api.deepseek.com/v1"}
+	case opencodeGoProvider:
+		return openAICompatibleProvider{Name: "OpenCode Go", BaseURL: opencodeGoBaseURL, SessionHeader: true}
 	case "ollama":
 		baseURL := os.Getenv("OLLAMA_BASE_URL")
 		if baseURL == "" {
@@ -557,8 +563,7 @@ func callOpenAICompatible(ctx context.Context, provider openAICompatibleProvider
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+apiKey)
+	setOpenAICompatibleHeaders(req, provider, apiKey)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return "", err

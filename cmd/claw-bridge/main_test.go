@@ -1638,7 +1638,7 @@ func TestRestoreCLIModelAuthMigratesGrokOAuthToOpenClaw(t *testing.T) {
 }
 
 func TestSanitizeActivityTextRedactsRepeatedSecretPrefixes(t *testing.T) {
-	for _, input := range []string{`GH_TOKEN="secret"`, `GH_TOKEN='secret'`, `Bearer "abc"`, `GH_TOKEN="secret`} {
+	for _, input := range []string{`GH_TOKEN="secret"`, `GH_TOKEN='secret'`, `Bearer "abc"`, `GH_TOKEN="secret`, `OPENCODE_API_KEY=secret`, `XAI_API_KEY=secret`} {
 		t.Run(input, func(t *testing.T) {
 			got := sanitizeActivityText(input)
 			if strings.Contains(got, "secret") || strings.Contains(got, "abc") || !strings.HasSuffix(got, "[redacted]") {

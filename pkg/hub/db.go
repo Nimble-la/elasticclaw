@@ -1335,6 +1335,22 @@ func migrate(db *sql.DB) error {
 		{"gpt-5", 1.25, 10, .125, 0}, {"gpt-5-mini", .25, 2, .025, 0}, {"gpt-5-nano", .05, .40, .005, 0},
 		{"gpt-5.1", 1.25, 10, .125, 0}, {"gpt-5.6", 1.25, 10, .125, 0},
 		{"kimi-k2p7-code", 0.95, 4, .19, 0},
+		// OpenCode Go models, at the list prices of GET /zen/go/v1/models on
+		// 2026-12-30 (off-peak for DeepSeek, which doubles at peak hours). Go is a
+		// flat subscription that reports every request as $0, so OpenClaw does too:
+		// this is what the usage is worth, not what is billed. The longest prefix
+		// wins, so keep siblings such as glm-5.3 and glm-5.3-flash together.
+		{"claude-haiku-5-5", 0.1, 0.5, 0.01, 0.125}, {"deepseek-v4-pro", 0.66, 1.98, 0.022, 0}, {"deepseek-v4.1-flash", 0.15, 0.6, 0.003, 0},
+		{"deepseek-v4.1-flash-fast", 0.3, 1.2, 0.006, 0}, {"gemini-4-argon", 4, 20, 0.2, 0}, {"glm-5.3", 1.4, 4.4, 0.26, 0},
+		{"glm-5.3-fast", 2.8, 8.8, 0.52, 0}, {"glm-5.3-flash", 0.15, 0.5, 0.03, 0}, {"glm-5.4", 1.4, 4.4, 0.26, 0},
+		{"gpt-5.6-luna", 0.2, 1.2, 0.02, 0.25}, {"gpt-6-luna", 0.1, 0.5, 0.01, 0.125}, {"grok-4.7", 2, 6, 0.5, 0},
+		{"hy4", 0.834, 2.501, 0.042, 0}, {"hy4-flash", 0.07, 0.281, 0.003, 0}, {"kimi-k3", 3, 15, 0.3, 3},
+		{"kimi-k3.1-pro", 2, 10, 0.2, 2}, {"kimi-k3.1-pro-fast", 4, 20, 0.4, 4}, {"kimi-k3.2-flash", 0.3, 1.2, 0.006, 0.3},
+		{"longcat-2.5", 0.3, 1.2, 0.006, 0}, {"mimo-v2.6-flash", 0.14, 0.28, 0.0028, 0}, {"mimo-v2.6-pro", 0.435, 0.87, 0.003625, 0},
+		{"minimax-m3", 0.3, 1.2, 0.06, 0}, {"minimax-m3.1-flash", 0.15, 0.6, 0.015, 0}, {"minimax-m4", 0.8, 3.1, 0.05, 0},
+		{"muse-ember-1.1", 0.07, 0.35, 0.002, 0}, {"qwen3.7-plus", 0.4, 1.6, 0.04, 0.5}, {"qwen3.8-flash", 0.15, 0.47, 0.016, 0.2},
+		{"qwen3.8-max", 2, 6, 0.25, 2.5}, {"qwen4-max", 1.5, 4.5, 0.075, 1.875}, {"step-5", 1, 2.7, 0.1, 0},
+		{"subq-savant-1.4", 0.1, 0.5, 0.01, 0}, {"subq-savant-1.5", 0.1, 0.5, 0.01, 0},
 		{"grok/grok-build-0.1", 1, 2, .2, .2},
 		{"grok/grok-4.5", 2, 6, .3, .3},
 	} {

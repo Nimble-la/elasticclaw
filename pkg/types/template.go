@@ -75,6 +75,10 @@ func (k *LLMKeyConfig) EnvVarName() string {
 		return "CODEX_API_KEY"
 	case "grok":
 		return "XAI_API_KEY"
+	case "opencode-go":
+		// OpenClaw's opencode-go plugin reads OPENCODE_API_KEY; the generic
+		// rule below would produce OPENCODE-GO_API_KEY, which nothing reads.
+		return "OPENCODE_API_KEY"
 	default:
 		// Generic: PROVIDER_API_KEY uppercased
 		return strings.ToUpper(k.Provider) + "_API_KEY"

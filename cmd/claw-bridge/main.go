@@ -1211,6 +1211,8 @@ func sanitizeActivityTextLimit(value string, max int) string {
 		{"OPENAI_API_KEY=", "OPENAI_API_KEY=[redacted]"},
 		{"ANTHROPIC_API_KEY=", "ANTHROPIC_API_KEY=[redacted]"},
 		{"FIREWORKS_API_KEY=", "FIREWORKS_API_KEY=[redacted]"},
+		{"OPENCODE_API_KEY=", "OPENCODE_API_KEY=[redacted]"},
+		{"XAI_API_KEY=", "XAI_API_KEY=[redacted]"},
 		{"GITHUB_TOKEN=", "GITHUB_TOKEN=[redacted]"},
 		{"GH_TOKEN=", "GH_TOKEN=[redacted]"},
 	}

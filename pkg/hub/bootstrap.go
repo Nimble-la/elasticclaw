@@ -296,7 +296,7 @@ func buildOpenClawProviderConfig(keys []*types.LLMKeyConfig, selectedKeyName str
 	}
 
 	return fmt.Sprintf(`python3 << 'PYEOF'
-import json, os
+import json, os, shutil
 path = os.path.expanduser('~/.openclaw/openclaw.json')
 os.makedirs(os.path.dirname(path), exist_ok=True)
 try:
@@ -402,6 +402,38 @@ if model.startswith('fireworks/'):
             'reasoning': True,
             'input': ['text'],
             'cost': {'input': 0, 'output': 0, 'cacheRead': 0, 'cacheWrite': 0},
+            'contextWindow': 256000,
+            'maxTokens': 32768,
+            'compat': {'supportsTools': True, 'supportsUsageInStreaming': True},
+        }],
+    }
+def in_opencode_go_catalog(model_id):
+    # The openclaw command is a symlink into the installed package.
+    package = os.path.dirname(os.path.realpath(shutil.which('openclaw') or ''))
+    try:
+        with open(os.path.join(package, 'dist/extensions/opencode-go/openclaw.plugin.json')) as f:
+            models = json.load(f)['modelCatalog']['providers']['opencode-go']['models']
+        return any(m['id'] == model_id for m in models)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+if model.startswith('opencode-go/') and not in_opencode_go_catalog(model.split('/', 1)[1]):
+    # The opencode-go plugin's static catalog lags OpenCode Go (for example
+    # deepseek-v4.1-flash is missing), and an uncatalogued model fails with
+    # "Unknown model", so register it; the plugin still adds the
+    # x-opencode-session header. Catalogued models are left alone: an entry
+    # here would override their API and limits.
+    model_id = model.split('/', 1)[1]
+    config.setdefault('models', {})['mode'] = 'merge'
+    providers = config['models'].setdefault('providers', {})
+    providers['opencode-go'] = {
+        'baseUrl': 'https://opencode.ai/zen/go/v1',
+        'api': 'openai-completions',
+        'apiKey': '${OPENCODE_API_KEY}',
+        'models': [{
+            'id': model_id,
+            'name': model_id,
+            'reasoning': True,
+            'input': ['text'],
             'contextWindow': 256000,
             'maxTokens': 32768,
             'compat': {'supportsTools': True, 'supportsUsageInStreaming': True},
@@ -819,6 +851,8 @@ func buildOnboardFlags(keys []*types.LLMKeyConfig, selectedKeyName, defaultModel
 		return fmt.Sprintf(`--auth-choice groq-api-key --groq-api-key "${%s:-}"`, envVar)
 	case "deepseek":
 		return fmt.Sprintf(`--auth-choice deepseek-api-key --deepseek-api-key "${%s:-}"`, envVar)
+	case opencodeGoProvider:
+		return fmt.Sprintf(`--auth-choice opencode-go --opencode-go-api-key "${%s:-}"`, envVar)
 	case "codex":
 		if active.AuthProfile != "" && active.APIKey == "" {
 			return `--auth-choice skip`
