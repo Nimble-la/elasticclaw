@@ -206,6 +206,8 @@ type Server struct {
 	webhookDedup   map[string]time.Time
 	webhookDedupMu sync.Mutex
 
+	securityWarnings sync.Map // [security] messages already logged
+
 	// promoteMu serializes promotePendingClaws to prevent TOCTOU race where
 	// multiple terminating claws each read active < max and promote, exceeding limit.
 	promoteMu sync.Mutex

@@ -187,7 +187,7 @@ func (s *Server) validateJiraWebhookSecret(workspaceName string, r *http.Request
 		secrets = append(secrets, s.globalJiraWebhookSecrets()...)
 	}
 	if len(secrets) == 0 {
-		return true
+		return s.allowUnsignedWebhook("jira", webhookSource(workspaceName))
 	}
 	got := r.Header.Get("X-ElasticClaw-Webhook-Secret")
 	if got == "" {

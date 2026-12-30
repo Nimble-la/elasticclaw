@@ -70,7 +70,7 @@ func (s *Server) validateShortcutSignature(workspaceName string, body []byte, si
 		}
 	}
 	if workspaceName != "" {
-		return !hasSecrets
+		return !hasSecrets && s.allowUnsignedWebhook("shortcut", webhookSource(workspaceName))
 	}
 	for _, f := range factories {
 		if f.Integration != "shortcut" {
@@ -91,8 +91,7 @@ func (s *Server) validateShortcutSignature(workspaceName string, body []byte, si
 			return true
 		}
 	}
-	// If no secrets configured, accept all (open webhook)
-	return !hasSecrets
+	return !hasSecrets && s.allowUnsignedWebhook("shortcut", hubWebhookRoute)
 }
 
 func (s *Server) validateShortcutWebhook() bool {

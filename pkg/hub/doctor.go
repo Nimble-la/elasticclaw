@@ -114,6 +114,7 @@ func (s *Server) runDoctorChecks(ctx context.Context) DoctorResponse {
 
 	// --- Integrations ---
 	checks = append(checks, s.checkIntegrations(hubCfg, diskCfg)...)
+	checks = append(checks, s.checkUnsignedWebhooks(hubCfg)...)
 
 	// --- GitHub Apps ---
 	checks = append(checks, s.checkGitHubApps(hubCfg)...)

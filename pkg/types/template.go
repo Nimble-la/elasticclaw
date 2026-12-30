@@ -512,11 +512,14 @@ type S3ArtifactStorageConfig struct {
 	PathStyle       bool   `yaml:"path_style,omitempty" json:"pathStyle,omitempty"`
 }
 
-// SecurityConfig controls supply-chain enforcement.
+// SecurityConfig controls opt-in security enforcement.
 type SecurityConfig struct {
 	// StrictSupplyChain is off by default. When off, supply-chain checks that
 	// cannot be satisfied log a warning and continue; when on, they fail closed.
 	StrictSupplyChain bool `yaml:"strict_supply_chain"`
+	// RequireWebhookSecrets is off by default. When off, webhooks with no secret
+	// configured log a warning and are accepted; when on, they are rejected.
+	RequireWebhookSecrets bool `yaml:"require_webhook_secrets"`
 }
 
 type HubConfig struct {

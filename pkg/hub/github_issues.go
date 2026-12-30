@@ -165,6 +165,9 @@ func (s *Server) validateGitHubIssuesSignatureReason(workspaceName string, body 
 		}
 		return "no configured factory webhook secret"
 	}
+	if !s.allowUnsignedWebhook("github-issues", webhookSource(workspaceName)) {
+		return "no configured workspace webhook secret"
+	}
 	return ""
 }
 
