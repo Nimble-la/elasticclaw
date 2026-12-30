@@ -31,6 +31,9 @@ type CreateRequest struct {
 	// Environment variables
 	Env map[string]string
 
+	// Labels are attached to the sandbox by providers that support them
+	Labels map[string]string
+
 	// State mount path
 	StateMount string
 }

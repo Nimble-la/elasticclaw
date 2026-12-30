@@ -826,7 +826,10 @@ type LivenessConfig struct {
 	ProvisioningMaxAge        string `yaml:"provisioning_max_age,omitempty" json:"provisioningMaxAge,omitempty"`
 	ClaimTTL                  string `yaml:"claim_ttl,omitempty" json:"claimTtl,omitempty"`
 	ReaperInterval            string `yaml:"reaper_interval,omitempty" json:"reaperInterval,omitempty"`
-	GatewayUnhealthyChecks    *int   `yaml:"gateway_unhealthy_checks,omitempty" json:"gatewayUnhealthyChecks,omitempty"`
+	// DeleteOrphanSandboxes deletes Daytona and Docker sandboxes this hub created
+	// that no claw has referred to for an hour. When off, they are only logged.
+	DeleteOrphanSandboxes  bool `yaml:"delete_orphan_sandboxes,omitempty" json:"deleteOrphanSandboxes,omitempty"`
+	GatewayUnhealthyChecks *int `yaml:"gateway_unhealthy_checks,omitempty" json:"gatewayUnhealthyChecks,omitempty"`
 	// GatewayUnhealthyReconnectGrace is how long after a bridge registers its
 	// unhealthy heartbeats are ignored, so a gateway that is merely still
 	// starting does not spend the claw's escalation budget.

@@ -62,6 +62,9 @@ func (p *Provider) Create(ctx context.Context, req types.CreateRequest) (*types.
 		"--label", containerLabel + "=" + req.Name,
 		"--add-host", "host.docker.internal:host-gateway",
 	}
+	for k, v := range req.Labels {
+		args = append(args, "--label", k+"="+v)
+	}
 	if p.cfg.Image == defaultImage {
 		args = append(args, "--entrypoint", "sh")
 	}
@@ -298,9 +301,16 @@ func (p *Provider) Destroy(ctx context.Context, instanceID string, keepState boo
 
 // List returns all containers managed by this provider (labeled with elasticclaw.claw).
 func (p *Provider) List(ctx context.Context) ([]*types.Instance, error) {
-	out, err := dockerRun(ctx, "ps", "-a",
-		"--filter", "label="+containerLabel,
-		"--format", "{{.Names}}\t{{.Status}}")
+	return p.ListLabeled(ctx, nil)
+}
+
+// ListLabeled returns this provider's containers that have every given label.
+func (p *Provider) ListLabeled(ctx context.Context, labels map[string]string) ([]*types.Instance, error) {
+	args := []string{"ps", "-a", "--filter", "label=" + containerLabel}
+	for k, v := range labels {
+		args = append(args, "--filter", "label="+k+"="+v)
+	}
+	out, err := dockerRun(ctx, append(args, "--format", "{{.Names}}\t{{.Status}}")...)
 	if err != nil {
 		return nil, fmt.Errorf("docker ps: %w", err)
 	}

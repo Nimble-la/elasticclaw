@@ -740,6 +740,7 @@ func NewServer(addr, dbPath, identityDir string, hubCfg *types.HubConfig) (*Serv
 	go srv.runAPITokenAuditPruner()
 	if srv.livenessEnabled() {
 		go srv.runReaper()
+		go srv.runOrphanSweep()
 	}
 
 	// The notification baseline must exist BEFORE any event producer starts:
@@ -4434,6 +4435,7 @@ func (s *Server) provisionDaytona(ctx context.Context, clawID string, req types.
 	createReq := types.CreateRequest{
 		Name:          req.ProviderName, // stable ec-<shortid>, decoupled from display name
 		FromImage:     snapshot,
+		Labels:        s.sandboxLabels(),
 		TemplateFiles: files,
 		Env:           env,
 	}
@@ -6340,8 +6342,9 @@ func (s *Server) provisionDocker(ctx context.Context, clawID string, req types.C
 	}
 
 	createReq := types.CreateRequest{
-		Name: req.ProviderName,
-		Env:  containerEnv,
+		Name:   req.ProviderName,
+		Labels: s.sandboxLabels(),
+		Env:    containerEnv,
 	}
 
 	instance, err := createDockerContainer(p, ctx, createReq)

@@ -79,3 +79,38 @@ func TestCreateUsesDigestQualifiedOpenClawImage(t *testing.T) {
 		})
 	}
 }
+
+func TestLabelsAreSetAndSelected(t *testing.T) {
+	dir := t.TempDir()
+	argsFile := filepath.Join(dir, "args")
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$DOCKER_TEST_ARGS\"\nprintf 'ec-1\\tUp 2 hours\\n'\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("DOCKER_TEST_ARGS", argsFile)
+	provider, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	labels := map[string]string{"elasticclaw.hub": "abc"}
+	args := func() string {
+		data, err := os.ReadFile(argsFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	if _, err := provider.Create(context.Background(), types.CreateRequest{Name: "ec-1", Labels: labels}); err != nil {
+		t.Fatal(err)
+	}
+	if got := args(); !strings.Contains(got, "--label\nelasticclaw.hub=abc\n") {
+		t.Errorf("create args: %q", got)
+	}
+	got, err := provider.ListLabeled(context.Background(), labels)
+	if err != nil || len(got) != 1 || got[0].ID != "ec-1" {
+		t.Fatalf("list: %v, %v", got, err)
+	}
+	if got := args(); !strings.Contains(got, "--filter\nlabel=elasticclaw.hub=abc\n") {
+		t.Errorf("list args: %q", got)
+	}
+}
