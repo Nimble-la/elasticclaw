@@ -21,13 +21,16 @@ permissions:
 env:
   # Base64 line of the minisign public key that signs our releases. Kept here,
   # not in a repository variable, so changing it needs a reviewed PR.
-  # Its private half is the MINISIGN_SECRET_KEY secret.
+  # Its private half is the MINISIGN_SECRET_KEY secret of the release environment.
   MINISIGN_PUBLIC_KEY: ""
 
 jobs:
   release:
     name: Release
     runs-on: ubuntu-24.04
+    # Holds the signing key and waits for an approval. A repository secret would
+    # be readable from a workflow on any branch.
+    environment: release
     permissions:
       contents: write
     steps:
@@ -80,7 +83,7 @@ jobs:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
         run: |
           if [ -z "$MINISIGN_PUBLIC_KEY" ] || [ -z "$MINISIGN_SECRET_KEY" ]; then
-            echo "::error::Set MINISIGN_PUBLIC_KEY in this workflow and the MINISIGN_SECRET_KEY secret (see NIMBLE.md, Release signing)."
+            echo "::error::Set MINISIGN_PUBLIC_KEY in this workflow and the MINISIGN_SECRET_KEY secret of the release environment (see NIMBLE.md, Release signing)."
             exit 1
           fi
           # Ed25519 keys start with RW. minisign 2 creates another type by default,
