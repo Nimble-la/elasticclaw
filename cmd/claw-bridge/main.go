@@ -52,6 +52,7 @@ import (
 	"nhooyr.io/websocket/wsjson"
 
 	"github.com/elasticclaw/elasticclaw/pkg/cliversion"
+	"github.com/elasticclaw/elasticclaw/pkg/redact"
 	"github.com/elasticclaw/elasticclaw/pkg/types"
 	_ "modernc.org/sqlite"
 )
@@ -1182,13 +1183,25 @@ func cleanAgentActivity(a agentActivity) agentActivity {
 	a.SubagentName = sanitizeActivityText(a.SubagentName)
 	a.SubagentType = sanitizeActivityText(a.SubagentType)
 	a.SubagentModel = sanitizeActivityText(a.SubagentModel)
-	a.SubagentPrompt = sanitizeActivityTextLimit(truncateResult(a.SubagentPrompt, 500), 0)
-	// Truncate before redacting: results can be megabytes of tool output, and
-	// the redaction scan lowercases the remaining string once per replacer. A
-	// secret split by the cut still redacts — the prefix match runs to
-	// end-of-string. Redaction may grow the text slightly; that is fine.
-	a.Result = sanitizeActivityTextLimit(truncateResult(a.Result, 2000), 0)
+	a.SubagentPrompt = redactAndTruncate(a.SubagentPrompt, 500)
+	a.Result = redactAndTruncate(a.Result, 2000)
 	return a
+}
+
+// activityRedactor also removes, by value, the credentials this process was
+// started with, since a tool can print one without its name.
+var activityRedactor = sync.OnceValue(func() redact.Redactor {
+	return newEnvRedactor(os.Environ())
+})
+
+func newEnvRedactor(environ []string) redact.Redactor {
+	var values []string
+	for _, entry := range environ {
+		if name, value, ok := strings.Cut(entry, "="); ok && redact.IsSecretName(name) {
+			values = append(values, value)
+		}
+	}
+	return redact.New(values...)
 }
 
 func sanitizeActivityText(value string) string {
@@ -1200,29 +1213,28 @@ func sanitizeActivityTextLimit(value string, max int) string {
 	if value == "" {
 		return ""
 	}
-	replacers := []struct {
-		prefix string
-		value  string
-	}{
-		{"Bearer ", "Bearer [redacted]"},
-		{"token=", "token=[redacted]"},
-		{"access_token=", "access_token=[redacted]"},
-		{"api_key=", "api_key=[redacted]"},
-		{"OPENAI_API_KEY=", "OPENAI_API_KEY=[redacted]"},
-		{"ANTHROPIC_API_KEY=", "ANTHROPIC_API_KEY=[redacted]"},
-		{"FIREWORKS_API_KEY=", "FIREWORKS_API_KEY=[redacted]"},
-		{"OPENCODE_API_KEY=", "OPENCODE_API_KEY=[redacted]"},
-		{"XAI_API_KEY=", "XAI_API_KEY=[redacted]"},
-		{"GITHUB_TOKEN=", "GITHUB_TOKEN=[redacted]"},
-		{"GH_TOKEN=", "GH_TOKEN=[redacted]"},
-	}
-	for _, r := range replacers {
-		value = redactActivityPrefix(value, r.prefix, r.value)
-	}
+	value = activityRedactor().Text(value)
 	if max > 0 && len(value) > max {
 		value = truncateUTF8Prefix(value, max-3) + "..."
 	}
 	return value
+}
+
+// redactAndTruncate redacts only slightly more than it keeps, because results
+// can be megabytes of tool output. The margin holds a secret that starts before
+// the cut in full, so it is recognized.
+func redactAndTruncate(value string, max int) string {
+	const margin = 8192
+	value = strings.TrimSpace(value)
+	cut := len(value) > max+margin
+	if cut {
+		value = truncateUTF8Prefix(value, max+margin)
+	}
+	value = activityRedactor().Text(value)
+	if cut && len(value) <= max {
+		return value + "\n… (truncated)"
+	}
+	return truncateResult(value, max)
 }
 
 func truncateResult(value string, max int) string {
@@ -1238,36 +1250,6 @@ func truncateUTF8Prefix(value string, max int) string {
 		end--
 	}
 	return value[:end]
-}
-
-func redactActivityPrefix(value, prefix, replacement string) string {
-	offset := 0
-	lowerPrefix := strings.ToLower(prefix)
-	for offset < len(value) {
-		idx := strings.Index(strings.ToLower(value[offset:]), lowerPrefix)
-		if idx < 0 {
-			break
-		}
-		start := offset + idx
-		end := start + len(prefix)
-		if end < len(value) && (value[end] == '"' || value[end] == '\'') {
-			q := value[end]
-			end++
-			for end < len(value) && value[end] != q {
-				end++
-			}
-			if end < len(value) {
-				end++
-			}
-		} else {
-			for end < len(value) && value[end] != ' ' && value[end] != '&' && value[end] != '"' && value[end] != '\'' {
-				end++
-			}
-		}
-		value = value[:start] + replacement + value[end:]
-		offset = start + len(replacement)
-	}
-	return value
 }
 
 // gatewaySession is a long-lived connection to the OpenClaw gateway that

@@ -5150,3 +5150,18 @@ func TestInstalledCodexPluginReadsNestedAndFlatOutput(t *testing.T) {
 		})
 	}
 }
+
+func TestNewEnvRedactorRemovesSecretValues(t *testing.T) {
+	r := newEnvRedactor([]string{"CUSTOM_TOKEN=plain-value-1", "HOME=/home/agent-dir"})
+	if got := r.Text("cat out: plain-value-1 in /home/agent-dir"); got != "cat out: [redacted] in /home/agent-dir" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestRedactAndTruncateHandlesSecretAcrossTheCut(t *testing.T) {
+	input := strings.Repeat("a", 1990) + " ghp_" + strings.Repeat("b", 40) + strings.Repeat(" c", 10000)
+	got := redactAndTruncate(input, 2000)
+	if strings.Contains(got, "ghp_") || !strings.HasSuffix(got, "(truncated)") {
+		t.Fatalf("got %q", got[1980:])
+	}
+}

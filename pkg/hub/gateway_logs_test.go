@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/elasticclaw/elasticclaw/pkg/redact"
 	"github.com/elasticclaw/elasticclaw/pkg/types"
 )
 
@@ -34,7 +35,7 @@ func (s *gatewayLogExecutorStub) ExecWithTimeout(_ context.Context, _ string, ar
 func TestCaptureGatewayLogWritesSecureTail(t *testing.T) {
 	dataDir := t.TempDir()
 	executor := &gatewayLogExecutorStub{results: []*types.ExecResult{{Stdout: "gateway stopped: out of memory\n"}, {Stdout: "bridge reconnect timed out\n"}}}
-	if err := captureGatewayLogWithExecutor(context.Background(), executor, "claw-123", "sandbox-123", dataDir); err != nil {
+	if err := captureGatewayLogWithExecutor(context.Background(), executor, "claw-123", "sandbox-123", dataDir, redact.Redactor{}); err != nil {
 		t.Fatalf("captureGatewayLogWithExecutor: %v", err)
 	}
 	// One element, no "bash -c" prefix: the Daytona provider joins cmdArgs and wraps
@@ -88,7 +89,7 @@ func TestCaptureGatewayLogExecErrorLeavesNoFile(t *testing.T) {
 	// A transport error must still surface: silently returning nil would make a
 	// rotated API key indistinguishable from "the sandbox had no logs", and the
 	// caller's one-line failure log would never fire.
-	if err := captureGatewayLogWithExecutor(context.Background(), executor, "claw-123", "sandbox-123", dataDir); err == nil {
+	if err := captureGatewayLogWithExecutor(context.Background(), executor, "claw-123", "sandbox-123", dataDir, redact.Redactor{}); err == nil {
 		t.Fatal("captureGatewayLogWithExecutor error = nil, want error")
 	}
 	files, err := filepath.Glob(filepath.Join(dataDir, "diagnostics", "*.log"))
@@ -103,7 +104,7 @@ func TestCaptureGatewayLogExecErrorLeavesNoFile(t *testing.T) {
 func TestCaptureGatewayLogCapturesOtherFileWhenOneTailIsEmpty(t *testing.T) {
 	dataDir := t.TempDir()
 	executor := &gatewayLogExecutorStub{results: []*types.ExecResult{{ExitCode: 1}, {Stdout: "bridge was stuck\n"}}}
-	if err := captureGatewayLogWithExecutor(context.Background(), executor, "claw-123", "sandbox-123", dataDir); err != nil {
+	if err := captureGatewayLogWithExecutor(context.Background(), executor, "claw-123", "sandbox-123", dataDir, redact.Redactor{}); err != nil {
 		t.Fatalf("captureGatewayLogWithExecutor: %v", err)
 	}
 	files, err := filepath.Glob(filepath.Join(dataDir, "diagnostics", "*-bridge.log"))
@@ -130,7 +131,7 @@ func TestCaptureGatewayLogSkipsEmptyAndFailedTail(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dataDir := t.TempDir()
 			executor := &gatewayLogExecutorStub{result: tc.result}
-			if err := captureGatewayLogWithExecutor(context.Background(), executor, "claw-123", "sandbox-123", dataDir); err != nil {
+			if err := captureGatewayLogWithExecutor(context.Background(), executor, "claw-123", "sandbox-123", dataDir, redact.Redactor{}); err != nil {
 				t.Fatalf("captureGatewayLogWithExecutor: %v", err)
 			}
 			// An empty capture file would read as a successful post-mortem that
@@ -153,7 +154,7 @@ func TestCaptureGatewayLogHonorsSizeCap(t *testing.T) {
 		contents[i] = 'x'
 	}
 	executor := &gatewayLogExecutorStub{result: &types.ExecResult{Stdout: string(contents)}}
-	if err := captureGatewayLogWithExecutor(context.Background(), executor, "claw-123", "sandbox-123", dataDir); err != nil {
+	if err := captureGatewayLogWithExecutor(context.Background(), executor, "claw-123", "sandbox-123", dataDir, redact.Redactor{}); err != nil {
 		t.Fatalf("captureGatewayLogWithExecutor: %v", err)
 	}
 	files, _ := filepath.Glob(filepath.Join(dataDir, "diagnostics", "*.log"))
@@ -163,5 +164,18 @@ func TestCaptureGatewayLogHonorsSizeCap(t *testing.T) {
 	}
 	if got, want := info.Size(), int64(gatewayLogCaptureLimit); got != want {
 		t.Fatalf("capture size = %d, want %d", got, want)
+	}
+}
+
+func TestCapturedGatewayLogHasNoCredentials(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	s, _ := NewTestServerWithConfig(t, &types.HubConfig{
+		ClawToken: "claw-value-1", Secrets: map[string]string{"custom": "hub-value-1"},
+		LLMKeys: types.LLMKeysList{{Name: "main", APIKey: "llm-value-1"}},
+	}, "", "", "")
+	raw := "started ok\nclaw-value-1 hub-value-1 llm-value-1\nGH_TOKEN=format-value\n"
+	got := s.clawLogRedactor("missing-claw").Text(raw)
+	if want := "started ok\n[redacted] [redacted] [redacted]\nGH_TOKEN=[redacted]\n"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }
