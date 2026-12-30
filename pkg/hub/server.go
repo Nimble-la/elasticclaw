@@ -69,13 +69,14 @@ type Server struct {
 	// or inserts after [DONE] drops queued nudges; keyed by claw ID across reconnects.
 	clawSignalLocks sync.Map // claw_id -> *sync.Mutex; acquire before s.mu or cc.mu
 
-	db        *sql.DB
-	addr      string
-	hubCfg    *types.HubConfig
-	identity  *HubIdentity
-	mux       *http.ServeMux
-	artifacts artifact.Store
-	dataDir   string
+	db           *sql.DB
+	addr         string
+	hubCfg       *types.HubConfig
+	identity     *HubIdentity
+	failedLogins failedLogins
+	mux          *http.ServeMux
+	artifacts    artifact.Store
+	dataDir      string
 
 	mu    sync.RWMutex
 	claws map[string]*clawConn // claw_id -> conn
@@ -838,7 +839,7 @@ func (s *Server) run(ctx context.Context, opts ...RunOptions) error {
 
 	log.Printf("ElasticClaw Hub listening on %s", s.addr)
 	if s.hubCfg.UIPassword == "" {
-		log.Printf("⚠️  Web UI password not set — using default: 'admin'. Set ui_password in hub.yaml to secure the UI.")
+		log.Printf("⚠️  Web UI password not set — the default 'admin' only works on this machine. Set ui_password in hub.yaml to log in from elsewhere.")
 	}
 	err := srv.ListenAndServe()
 	if errors.Is(err, http.ErrServerClosed) {
@@ -1178,14 +1179,13 @@ func (s *Server) withConfigMutationAuth(next http.HandlerFunc) http.HandlerFunc 
 		}
 
 		s.mu.RLock()
-		hubToken := s.hubCfg.Token
 		var accessCfg *types.AccessConfig
 		if s.hubCfg.Auth != nil {
 			accessCfg = s.hubCfg.Auth.Access
 		}
 		s.mu.RUnlock()
 
-		if token == hubToken && hubToken != "" {
+		if s.isHubToken(token) || (!queryToken && s.isPasswordSession(token)) {
 			next(w, r)
 			return
 		}
@@ -1227,10 +1227,7 @@ func (s *Server) resolveAuthToken(token string) (tenantID, githubLogin string, o
 	}
 	// Accept the hub config token directly — this means a token change in hub.yaml
 	// takes effect immediately without requiring a DB migration.
-	s.mu.RLock()
-	hubCfgToken := s.hubCfg.Token
-	s.mu.RUnlock()
-	if token == hubCfgToken && hubCfgToken != "" {
+	if s.isHubToken(token) || s.isPasswordSession(token) {
 		if tid, err := s.githubTenantID(); err == nil {
 			return tid, "", true
 		}
@@ -1329,7 +1326,7 @@ func (s *Server) resolveUIPassword() string {
 	if s.hubCfg.UIPassword != "" {
 		return s.hubCfg.UIPassword
 	}
-	return "admin"
+	return defaultUIPassword
 }
 
 func (s *Server) withWebAuth(next http.HandlerFunc) http.HandlerFunc {
@@ -1342,13 +1339,10 @@ func (s *Server) withWebAuth(next http.HandlerFunc) http.HandlerFunc {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		s.mu.RLock()
-		hubToken := s.hubCfg.Token
-		s.mu.RUnlock()
 		sessionSecret := s.webSessionSecret()
 
-		// Accept shared hub token (existing behavior)
-		if token == hubToken {
+		// The hub token, or a password login
+		if s.isHubToken(token) || s.isPasswordSession(token) {
 			next(w, r)
 			return
 		}
@@ -1391,7 +1385,6 @@ func (s *Server) withWebAdminAuth(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		s.mu.RLock()
-		hubToken := s.hubCfg.Token
 		var accessCfg *types.AccessConfig
 		if s.hubCfg.Auth != nil {
 			accessCfg = s.hubCfg.Auth.Access
@@ -1400,7 +1393,7 @@ func (s *Server) withWebAdminAuth(next http.HandlerFunc) http.HandlerFunc {
 		sessionSecret := s.webSessionSecret()
 
 		// Password-authenticated sessions keep existing admin access.
-		if token == hubToken {
+		if s.isHubToken(token) || s.isPasswordSession(token) {
 			next(w, r)
 			return
 		}
@@ -1420,38 +1413,6 @@ func (s *Server) withWebAdminAuth(next http.HandlerFunc) http.HandlerFunc {
 
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 	}
-}
-
-func (s *Server) handleWebLogin(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	s.mu.RLock()
-	disablePassword := s.hubCfg.Auth != nil && s.hubCfg.Auth.DisablePasswordAuth
-	s.mu.RUnlock()
-	if disablePassword {
-		http.Error(w, "password login disabled", http.StatusForbidden)
-		return
-	}
-	var body struct {
-		Password string `json:"password"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
-	}
-	if body.Password != s.resolveUIPassword() {
-		http.Error(w, "invalid password", http.StatusUnauthorized)
-		return
-	}
-	s.mu.RLock()
-	hubToken := s.hubCfg.Token
-	s.mu.RUnlock()
-	jsonOK(w, map[string]interface{}{
-		"ok":       true,
-		"hubToken": hubToken, // hub API token — browser uses for all hub calls
-	})
 }
 
 func (s *Server) handleWebLogout(w http.ResponseWriter, r *http.Request) {
@@ -2964,7 +2925,8 @@ func (s *Server) canViewMessages(w http.ResponseWriter, r *http.Request, tenantI
 // ─── Claw WebSocket ───────────────────────────────────────────────────────────
 
 func (s *Server) handleClawWS(w http.ResponseWriter, r *http.Request) {
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	// Claws are not browsers, so a request from another site's page is refused.
+	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
 	}
@@ -4083,6 +4045,8 @@ func (s *Server) handleUserWS(w http.ResponseWriter, r *http.Request) {
 		s.mu.RUnlock()
 	}
 
+	// Any origin: the token is in the URL, not a cookie, and the UI may be
+	// served from another host.
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
@@ -9085,6 +9049,9 @@ func (s *Server) handleTerminal(w http.ResponseWriter, r *http.Request) {
 		token = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	}
 	tenantID, err := s.tenantByToken(token)
+	if err != nil && s.isPasswordSession(token) {
+		tenantID, err = s.githubTenantID()
+	}
 	if err != nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -9118,6 +9085,8 @@ func (s *Server) handleTerminal(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Upgrade to WebSocket
+	// Any origin: the token is in the URL, not a cookie, and the UI may be
+	// served from another host.
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return

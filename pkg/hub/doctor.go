@@ -3,7 +3,9 @@ package hub
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -1696,7 +1698,31 @@ func (s *Server) checkHubSettings(cfg *types.HubConfig) []DoctorCheck {
 		})
 	}
 
-	return checks
+	return append(checks, checkHubURL(cfg)...)
+}
+
+// checkHubURL warns when agents reach the hub over the internet without TLS.
+func checkHubURL(cfg *types.HubConfig) []DoctorCheck {
+	u, err := url.Parse(firstNonEmptyString(cfg.PublicURL, cfg.URL))
+	if err != nil || u.Scheme != "http" {
+		return nil
+	}
+	host := u.Hostname()
+	ip := net.ParseIP(host)
+	private := isLoopbackHost(host) || !strings.Contains(host, ".") || strings.HasSuffix(host, ".internal") || strings.HasSuffix(host, ".local")
+	if ip != nil {
+		private = ip.IsLoopback() || ip.IsPrivate()
+	}
+	if private {
+		return nil
+	}
+	return []DoctorCheck{{
+		Category:    "hub",
+		Severity:    "warning",
+		Title:       "Hub URL does not use HTTPS",
+		Description: fmt.Sprintf("Agents connect to %s without encryption, including their credentials. Use an https:// address in public_url.", u.Redacted()),
+		OK:          false,
+	}}
 }
 
 // lifecycleRoutesAgentIdle reports whether an enabled lifecycle block would
