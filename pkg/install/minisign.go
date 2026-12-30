@@ -10,9 +10,13 @@ import (
 	"golang.org/x/crypto/blake2b"
 )
 
-// ReleaseMinisignPublicKey will be filled in once the release signing key exists.
-// Until then, checksum downloads emit a warning and skip signature verification.
-const ReleaseMinisignPublicKey = ""
+// ReleaseMinisignPublicKey is the key that signs the releases of ReleaseRepo.
+// While it is empty, checksum downloads emit a warning and skip signature
+// verification. Like ReleaseRepo, forks set it at build time, to the base64 line
+// of their minisign public key (it must stay a var: -X ignores constants):
+//
+//	go build -ldflags "-X github.com/elasticclaw/elasticclaw/pkg/install.ReleaseMinisignPublicKey=RW..."
+var ReleaseMinisignPublicKey = ""
 
 // VerifyMinisign verifies a minisign message signature and its trusted
 // comment, and returns the trusted comment.

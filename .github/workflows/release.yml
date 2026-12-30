@@ -18,6 +18,12 @@ on:
 permissions:
   contents: read
 
+env:
+  # Base64 line of the minisign public key that signs our releases. Kept here,
+  # not in a repository variable, so changing it needs a reviewed PR.
+  # Its private half is the MINISIGN_SECRET_KEY secret.
+  MINISIGN_PUBLIC_KEY: ""
+
 jobs:
   release:
     name: Release
@@ -68,6 +74,21 @@ jobs:
             exit 1
           fi
 
+      # Binaries built with the key refuse unsigned releases, so never publish one.
+      - name: Require the release signing key
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          if [ -z "$MINISIGN_PUBLIC_KEY" ] || [ -z "$MINISIGN_SECRET_KEY" ]; then
+            echo "::error::Set MINISIGN_PUBLIC_KEY in this workflow and the MINISIGN_SECRET_KEY secret (see NIMBLE.md, Release signing)."
+            exit 1
+          fi
+          # The linker silently ignores -X if this is renamed or made a constant.
+          if ! grep -q '^var ReleaseMinisignPublicKey = ' pkg/install/minisign.go; then
+            echo "::error::pkg/install.ReleaseMinisignPublicKey is not a variable: binaries would skip signature checks."
+            exit 1
+          fi
+
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
@@ -89,7 +110,8 @@ jobs:
           LDFLAGS="-X github.com/elasticclaw/elasticclaw/cmd.Version=${VERSION} \
                    -X github.com/elasticclaw/elasticclaw/cmd.Commit=${COMMIT} \
                    -X github.com/elasticclaw/elasticclaw/cmd.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ) \
-                   -X github.com/elasticclaw/elasticclaw/pkg/install.ReleaseRepo=${GITHUB_REPOSITORY}"
+                   -X github.com/elasticclaw/elasticclaw/pkg/install.ReleaseRepo=${GITHUB_REPOSITORY} \
+                   -X github.com/elasticclaw/elasticclaw/pkg/install.ReleaseMinisignPublicKey=${MINISIGN_PUBLIC_KEY}"
 
           mkdir -p dist
 
@@ -104,6 +126,24 @@ jobs:
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "$LDFLAGS" -o dist/claw-bridge-linux-amd64 ./cmd/claw-bridge/
 
           cd dist && sha256sum * > checksums.txt
+
+      - name: Sign release checksums
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y minisign
+          umask 077
+          KEY_FILE=$(mktemp)
+          trap 'rm -f "$KEY_FILE"' EXIT
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$KEY_FILE"
+          # The binaries check this exact comment, so a signature from another
+          # release is rejected. No stdin: a key with a password fails the job.
+          minisign -S -s "$KEY_FILE" -m dist/checksums.txt -t "elasticclaw ${GITHUB_REF_NAME}" </dev/null
+          # Catches a secret that does not match the public key.
+          minisign -V -P "$MINISIGN_PUBLIC_KEY" -m dist/checksums.txt
+          chmod 644 dist/checksums.txt.minisig
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
