@@ -4645,7 +4645,8 @@ while IFS= read -r line && [ -n "$line" ]; do
       ;;
   esac
 done
-response="$(curl -sS --max-time 35 --get --data-urlencode "claw_token=$claw_token" ${repo:+--data-urlencode "repo=$repo"} __TOKEN_ENDPOINT__)"
+# The token goes to curl on stdin, so it is not on the command line or in the URL.
+response="$(printf 'header = "Authorization: Bearer %s"\n' "$claw_token" | curl -sS -K - --max-time 35 --get ${repo:+--data-urlencode "repo=$repo"} __TOKEN_ENDPOINT__)"
 token="$(printf '%s' "$response" | sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
 if [ -z "$token" ]; then
   echo "GitHub token response did not include token" >&2

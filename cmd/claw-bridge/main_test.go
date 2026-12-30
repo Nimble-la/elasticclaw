@@ -691,8 +691,8 @@ func TestDockerGitHubCredentialHelperScriptDoesNotPersistClawToken(t *testing.T)
 	if !strings.Contains(script, `git credential fill`) {
 		t.Fatalf("helper script should verify credential fill before cloning:\n%s", script)
 	}
-	if !strings.Contains(script, `--data-urlencode "claw_token=$claw_token"`) {
-		t.Fatalf("helper script should URL-encode claw token at runtime:\n%s", script)
+	if !strings.Contains(script, `curl -sS -K -`) {
+		t.Fatalf("helper script should pass the claw token to curl on stdin:\n%s", script)
 	}
 	if !strings.Contains(script, `path=*`) {
 		t.Fatalf("helper script should parse the repo path from git credential input:\n%s", script)
@@ -708,7 +708,10 @@ func TestDockerGitHubCredentialHelperBinaryPassesRepoFromPath(t *testing.T) {
 		if r.URL.Path != "/api/github/token/claw-1" {
 			t.Errorf("path = %s, want /api/github/token/claw-1", r.URL.Path)
 		}
-		gotClawToken = r.URL.Query().Get("claw_token")
+		gotClawToken = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if strings.Contains(r.URL.RawQuery, "secret-token") {
+			t.Errorf("token in query: %s", r.URL.RawQuery)
+		}
 		gotRepo = r.URL.Query().Get("repo")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)

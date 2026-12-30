@@ -94,7 +94,7 @@ func TestGitHubPRWrapperCommands(t *testing.T) {
 				}
 				return path
 			}
-			script := buildGitHubCLIWrapperInstallScript("https://hub.example.com", "claw-123", "token&with spaces")
+			script := buildGitHubCLIWrapperInstallScript("https://hub.example.com", "claw-123")
 			reporter := write("reporter", githubWrapperHeredoc(t, script, "REPORTEOF"))
 			fakeGH := write("real-gh", "#!/bin/bash\nprintf '%s' \"$$\" > \"$TEST_DIR/pid\"\ncat > \"$TEST_DIR/stdin\"\ncat \"$TEST_DIR/stdout\"\nprintf 'stderr bytes\\n\\n' >&2\nexit \"$TEST_STATUS\"\n")
 			write("curl", "#!/bin/bash\nprintf '%s\\n' \"$@\" > \"$TEST_DIR/report.tmp\"\nmv \"$TEST_DIR/report.tmp\" \"$TEST_DIR/report\"\nexit 28\n")
@@ -153,7 +153,7 @@ func TestGitHubPRWrapperCommands(t *testing.T) {
 				t.Fatalf("missing report: %v", err)
 			}
 			args := strings.Split(strings.TrimSpace(string(report)), "\n")
-			if !strings.Contains(string(report), "--max-time\n10\n") || args[len(args)-1] != "https://hub.example.com/api/claws/claw-123/prs?claw_token=token%26with+spaces" {
+			if !strings.Contains(string(report), "--max-time\n10\n") || args[len(args)-1] != "https://hub.example.com/api/claws/claw-123/prs" || !strings.Contains(string(report), "-K\n/etc/elasticclaw/hub-auth\n") {
 				t.Fatalf("unexpected curl invocation: %s", report)
 			}
 			var payload map[string]string
@@ -215,7 +215,7 @@ else
 fi
 `)
 	reporter := write("reporter", "#!/bin/bash\ncat \"$2\" > \"$TEST_DIR/reported\"\n")
-	wrapper := githubWrapperHeredoc(t, buildGitHubCLIWrapperInstallScript("https://hub.example.com", "claw", "token"), "GHEOF")
+	wrapper := githubWrapperHeredoc(t, buildGitHubCLIWrapperInstallScript("https://hub.example.com", "claw"), "GHEOF")
 	wrapper = strings.ReplaceAll(wrapper, "__ELASTICCLAW_REAL_GH__", fakeGH)
 	wrapper = strings.ReplaceAll(wrapper, "/usr/local/bin/elasticclaw-report-pr", reporter)
 	wrapper = strings.ReplaceAll(wrapper, "/usr/local/bin/elasticclaw-git-credentials", filepath.Join(dir, "missing-credentials"))

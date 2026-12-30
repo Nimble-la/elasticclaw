@@ -4884,13 +4884,13 @@ echo "preflight ok"`); err != nil {
 		// Use the hub directly during bootstrap. The bridge is intentionally not
 		// started yet so startup cannot race ahead of template file writes and
 		// bootstrap_ok gating.
-		// Base token URL. The credential helper appends &repo=owner/name when git
+		// Base token URL. The credential helper appends ?repo=owner/name when git
 		// supplies a path so large workspaces mint single-repo tokens (GitHub caps
 		// scoped tokens at 50 names and install-wide tokens over-grant).
-		tokenURL := fmt.Sprintf("%s/api/github/token/%s?claw_token=%s", s.clawHubURL(), clawID, clawToken)
+		tokenURL := fmt.Sprintf("%s/api/github/token/%s", s.clawHubURL(), clawID)
 
 		// Step 5a: write the credential helper binary
-		credHelperScript := buildDaytonaCredentialHelperScript(tokenURL)
+		credHelperScript := buildDaytonaCredentialHelperScript(tokenURL, clawToken)
 		if err := exec("install git credential helper", 20*time.Second, credHelperScript); err != nil {
 			return fmt.Errorf("install git credential helper: %w", err)
 		} else {
@@ -4917,7 +4917,7 @@ command -v gh >/dev/null 2>&1 && gh --version >/dev/null 2>&1`
 			configureGitHubTokenRefresh := `export HOME=/home/daytona
 set +x
 ` + buildGitHubTokenProfileInstallScript() + `
-` + buildGitHubCLIWrapperInstallScript(s.clawHubURL(), clawID, clawToken) + `
+` + buildGitHubCLIWrapperInstallScript(s.clawHubURL(), clawID) + `
 . /etc/profile.d/elasticclaw-github.sh
 command -v gh
 [ -n "${GH_TOKEN:-}" ]
@@ -8143,6 +8143,19 @@ func buildGitHubCloneScript(repos []types.GitHubRepoAccess) string {
 	return b.String()
 }
 
+// buildHubAuthInstallScript stores the claw token in a curl config file that
+// only the sandbox user can read. The installed helpers pass it to curl with
+// -K, so the token is not in a script, a command line, or a URL.
+func buildHubAuthInstallScript(clawToken string) string {
+	header := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace("Authorization: Bearer " + clawToken)
+	return `sudo mkdir -p /etc/elasticclaw || exit 1
+sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" /dev/null /etc/elasticclaw/hub-auth || exit 1
+cat > /etc/elasticclaw/hub-auth << 'AUTHEOF'
+header = "` + header + `"
+AUTHEOF
+[ -s /etc/elasticclaw/hub-auth ] || exit 1`
+}
+
 // buildDaytonaCredentialHelperScript installs the git credential helper on a
 // Daytona sandbox. The helper retries transient failures (the token endpoint
 // may lag right after the claw row is created) but fails fast on permanent
@@ -8150,8 +8163,9 @@ func buildGitHubCloneScript(repos []types.GitHubRepoAccess) string {
 //
 // NOTE: %% escapes are for fmt.Sprintf — the written shell script must
 // still contain single % for bash parameter expansion (${p%.git}, etc.).
-func buildDaytonaCredentialHelperScript(tokenURL string) string {
+func buildDaytonaCredentialHelperScript(tokenURL, clawToken string) string {
 	return fmt.Sprintf(`export HOME=/home/daytona
+%s
 sudo tee /usr/local/bin/elasticclaw-git-credentials > /dev/null << 'CREDEOF'
 #!/bin/bash
 # Parse git credential protocol fields (path enables single-repo token minting).
@@ -8170,7 +8184,7 @@ while IFS= read -r line; do
           rest="${p#*/}"
           name="${rest%%%%/*}"
           if [ -n "$owner" ] && [ -n "$name" ] && [ "$owner" != "$p" ]; then
-            repo_query="&repo=$(printf '%%s' "$owner/$name" | python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.stdin.read().strip(), safe=""))')"
+            repo_query="?repo=$(printf '%%s' "$owner/$name" | python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.stdin.read().strip(), safe=""))')"
           fi
           ;;
       esac
@@ -8181,7 +8195,7 @@ done
 base_url=%q
 response=""
 for i in $(seq 1 10); do
-  out=$(curl -s --max-time 35 -w '\n%%{http_code}' "${base_url}${repo_query}")
+  out=$(curl -s -K "${ELASTICCLAW_HUB_AUTH_FILE:-/etc/elasticclaw/hub-auth}" --max-time 35 -w '\n%%{http_code}' "${base_url}${repo_query}")
   status="${out##*$'\n'}"
   body="${out%%$'\n'*}"
   if [ "$status" = "200" ] && [ -n "$body" ]; then response="$body"; break; fi
@@ -8200,7 +8214,7 @@ CREDEOF
 sudo chmod +x /usr/local/bin/elasticclaw-git-credentials
 git config --global credential.helper /usr/local/bin/elasticclaw-git-credentials
 git config --global credential.useHttpPath true
-echo 'credential helper installed'`, tokenURL)
+echo 'credential helper installed'`, buildHubAuthInstallScript(clawToken), tokenURL)
 }
 
 func buildGitHubTokenProfileScript() string {
@@ -8227,10 +8241,10 @@ sudo chmod +x /etc/profile.d/elasticclaw-github.sh
 [ -s /etc/profile.d/elasticclaw-github.sh ] || exit 1`
 }
 
-func buildGitHubCLIWrapperInstallScript(hubURL, clawID, clawToken string) string {
-	// Bake the same bootstrap credentials as the git helper instead of parsing
-	// its shell source or relying on the agent's environment.
-	reportURL := strings.TrimRight(hubURL, "/") + "/api/claws/" + url.PathEscape(clawID) + "/prs?claw_token=" + url.QueryEscape(clawToken)
+func buildGitHubCLIWrapperInstallScript(hubURL, clawID string) string {
+	// Authenticates with the file from buildHubAuthInstallScript, like the git
+	// helper, instead of relying on the agent's environment.
+	reportURL := strings.TrimRight(hubURL, "/") + "/api/claws/" + url.PathEscape(clawID) + "/prs"
 	return `sudo tee /usr/local/bin/elasticclaw-report-pr > /dev/null << 'REPORTEOF'
 #!/bin/bash
 set +x
@@ -8262,7 +8276,7 @@ except (OSError, ValueError, AttributeError, TypeError):
 PYEOF
 )"
 [ -n "$url" ] || exit 0
-curl -sf --max-time 10 -H 'Content-Type: application/json' \
+curl -sf -K "${ELASTICCLAW_HUB_AUTH_FILE:-/etc/elasticclaw/hub-auth}" --max-time 10 -H 'Content-Type: application/json' \
   --data "{\"url\":\"$url\",\"source\":\"gh_create\"}" ` + shellQuote(reportURL) + ` >/dev/null 2>&1
 REPORTEOF
 sudo chmod +x /usr/local/bin/elasticclaw-report-pr
@@ -8710,7 +8724,7 @@ func buildGitHubCredentialHelper(cfg *types.HubConfig, hubURL, clawID string, re
 		return githubCredentialHelperSkipPrefix + " — missing hub URL, claw ID, or claw token"
 	}
 	clawToken := cfg.ClawToken
-	tokenURL := fmt.Sprintf("%s/api/github/token/%s?claw_token=%s", hubURL, clawID, clawToken)
+	tokenURL := fmt.Sprintf("%s/api/github/token/%s", hubURL, clawID)
 	return fmt.Sprintf(`# Install GitHub credential helper
 set -euo pipefail
 if [ -z "${HOME:-}" ]; then
@@ -8722,6 +8736,8 @@ if [ -z "${HOME:-}" ] || [ ! -d "$HOME" ]; then
   exit 1
 fi
 echo "Configuring GitHub credential helper for user=$(whoami) home=$HOME"
+
+%s
 
 sudo tee /usr/local/bin/elasticclaw-git-credentials > /dev/null << 'CREDEOF'
 #!/bin/bash
@@ -8741,7 +8757,7 @@ while IFS= read -r line; do
           rest="${p#*/}"
           name="${rest%%%%/*}"
           if [ -n "$owner" ] && [ -n "$name" ] && [ "$owner" != "$p" ]; then
-            repo_query="&repo=$(printf '%%s' "$owner/$name" | python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.stdin.read().strip(), safe=""))')"
+            repo_query="?repo=$(printf '%%s' "$owner/$name" | python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.stdin.read().strip(), safe=""))')"
           fi
           ;;
       esac
@@ -8749,7 +8765,7 @@ while IFS= read -r line; do
   esac
 done
 base_url=%q
-response=$(curl -sf --max-time 35 "${base_url}${repo_query}")
+response=$(curl -sf -K "${ELASTICCLAW_HUB_AUTH_FILE:-/etc/elasticclaw/hub-auth}" --max-time 35 "${base_url}${repo_query}")
 if [ $? -ne 0 ] || [ -z "$response" ]; then
   exit 1
 fi
@@ -8845,7 +8861,7 @@ if command -v git &>/dev/null && [ -d "$HOME/.openclaw/workspace" ]; then
     esac
   done
 fi
-%s`, tokenURL, buildGitHubTokenProfileInstallScript(), buildGitHubCLIWrapperInstallScript(hubURL, clawID, clawToken), buildGitHubCloneScript(repos), buildBestEffortRepoInstructionDiscoveryScript("$HOME/.openclaw/workspace", repos))
+%s`, buildHubAuthInstallScript(clawToken), tokenURL, buildGitHubTokenProfileInstallScript(), buildGitHubCLIWrapperInstallScript(hubURL, clawID), buildGitHubCloneScript(repos), buildBestEffortRepoInstructionDiscoveryScript("$HOME/.openclaw/workspace", repos))
 }
 
 // syncedWriter wraps a bytes.Buffer with a mutex to make it safe for concurrent writes.
@@ -9364,7 +9380,8 @@ func (s *Server) terminateReplicatedVM(vmID string) error {
 // ─── GitHub Token Endpoint ────────────────────────────────────────────────────
 
 // handleGitHubToken mints a fresh GitHub installation token for the claw.
-// Auth: ?claw_token= query param (the claw's hub token, same as registration).
+// Auth: Bearer token (the claw's hub token, same as registration). Sandboxes
+// created by an older hub send it as ?claw_token= instead.
 // URL: GET /api/github/token/:clawId
 // Used by the git credential helper on the VM.
 func (s *Server) handleGitHubToken(w http.ResponseWriter, r *http.Request) {
