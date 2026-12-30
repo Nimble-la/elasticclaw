@@ -70,11 +70,12 @@ type githubIssueCommentUser struct {
 }
 
 type githubIssueComment struct {
-	ID        int64                  `json:"id"`
-	Body      string                 `json:"body"`
-	HTMLURL   string                 `json:"html_url"`
-	CreatedAt string                 `json:"created_at"`
-	User      githubIssueCommentUser `json:"user"`
+	ID                int64                  `json:"id"`
+	Body              string                 `json:"body"`
+	HTMLURL           string                 `json:"html_url"`
+	CreatedAt         string                 `json:"created_at"`
+	User              githubIssueCommentUser `json:"user"`
+	AuthorAssociation string                 `json:"author_association,omitempty"`
 }
 
 func (s *Server) handleGitHubIssuesWebhook(w http.ResponseWriter, r *http.Request) {
@@ -1041,7 +1042,7 @@ func (s *Server) buildGitHubIssuesContextWithComments(payload githubIssuesWebhoo
 		log.Printf("[github-issues] failed to fetch comments for %s#%d: %v", payload.Repository.FullName, payload.Issue.Number, err)
 		return buildGitHubIssuesContext(payload, nil, "Issue comments could not be loaded automatically. Review the issue URL for additional context.")
 	}
-	return buildGitHubIssuesContext(payload, comments, "")
+	return buildGitHubIssuesContext(payload, trustedGitHubItems(s, payload.Repository.FullName, comments), "")
 }
 
 func buildGitHubIssuesContext(payload githubIssuesWebhookPayload, comments []githubIssueComment, commentWarning string) string {

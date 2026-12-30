@@ -512,11 +512,17 @@ type S3ArtifactStorageConfig struct {
 	PathStyle       bool   `yaml:"path_style,omitempty" json:"pathStyle,omitempty"`
 }
 
-// SecurityConfig controls supply-chain enforcement.
+// SecurityConfig controls optional checks, all off by default.
 type SecurityConfig struct {
 	// StrictSupplyChain is off by default. When off, supply-chain checks that
 	// cannot be satisfied log a warning and continue; when on, they fail closed.
 	StrictSupplyChain bool `yaml:"strict_supply_chain"`
+	// TrustedGitHubAuthorsOnly ignores comments, reviews and pull requests from
+	// people who cannot write to the repository.
+	TrustedGitHubAuthorsOnly bool `yaml:"trusted_github_authors_only,omitempty"`
+	// LimitGitHubTokens gives workspaces with repository patterns the default and
+	// declared permissions, not everything the GitHub App was granted.
+	LimitGitHubTokens bool `yaml:"limit_github_tokens,omitempty"`
 }
 
 type HubConfig struct {

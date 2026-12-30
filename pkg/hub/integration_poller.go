@@ -1632,6 +1632,7 @@ func (s *Server) queryGitHubPRs(repo, token, since, base string) ([]githubPRPoll
 		return nil, err
 	}
 
+	items = trustedGitHubItems(s, repo, items)
 	var prs []githubPRPollItem
 	for _, item := range items {
 		m, ok := item.(map[string]interface{})

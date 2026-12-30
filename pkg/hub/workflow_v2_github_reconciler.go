@@ -248,7 +248,7 @@ func (s *Server) reconcileWorkflowV2GitHubReviews(ctx context.Context, store *wo
 	if err != nil {
 		return err
 	}
-	reviewsJSON, _ := json.Marshal(rawReviews)
+	reviewsJSON, _ := json.Marshal(trustedGitHubItems(s, targets[0].Repository, rawReviews))
 	var reviews []workflowV2GitHubReview
 	if err := json.Unmarshal(reviewsJSON, &reviews); err != nil {
 		return fmt.Errorf("decode reviews: %w", err)
@@ -352,7 +352,7 @@ func (s *Server) reconcileWorkflowV2GitHubComments(ctx context.Context, store *w
 		if err != nil {
 			return nil, err
 		}
-		encoded, _ := json.Marshal(raw)
+		encoded, _ := json.Marshal(trustedGitHubItems(s, targets[0].Repository, raw))
 		var comments []workflowV2GitHubComment
 		if err := json.Unmarshal(encoded, &comments); err != nil {
 			return nil, err

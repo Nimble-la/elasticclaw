@@ -224,6 +224,7 @@ type Server struct {
 	reaperMu                       sync.Mutex
 	reaperFirstSeen                map[string]time.Time
 	usageCostRatios                sync.Map
+	gitHubTrust                    gitHubTrustCache
 	nowFunc                        func() time.Time
 	terminateVMOverride            func(provider, id string) error // test seam for terminal cleanup
 	replicatedVMTerminatedOverride func(context.Context, string, time.Time) (bool, error)
@@ -9467,8 +9468,14 @@ func (s *Server) handleGitHubToken(w http.ResponseWriter, r *http.Request) {
 		// at the installation level anyway. Deliberately NOT narrowed to an
 		// explicit default+extras map here: that would reduce the permissions
 		// glob-configured workspaces receive today. ?repo= scoped mints carry
-		// the merged extras via effectiveRepoAccess above.
-		repos = nil
+		// the merged extras via effectiveRepoAccess above. Hubs opt into the
+		// narrower set with security.limit_github_tokens.
+		s.mu.RLock()
+		limited := s.hubCfg.Security.LimitGitHubTokens
+		s.mu.RUnlock()
+		if !limited {
+			repos = nil
+		}
 	} else if len(allRepos) > maxScopedInstallationRepos {
 		// Multi-repo mint without ?repo=: GitHub cannot name-scope >50 repos.
 		// InstallationToken will request permission levels without a repositories
@@ -9523,12 +9530,16 @@ func (s *Server) handleGitHubToken(w http.ResponseWriter, r *http.Request) {
 	}
 	s.ghTokenMu.Unlock()
 
+	discoveryRepos := repos
+	if hasRepositoryPattern(repos) {
+		discoveryRepos = nil // a pattern names no repository to look up
+	}
 	var lastErr error
 	for _, candidate := range providers {
 		provider := candidate.provider
 		var installationID int64
 		var err error
-		if repo := installationDiscoveryRepo(repos, allRepos); repo != "" {
+		if repo := installationDiscoveryRepo(discoveryRepos, allRepos); repo != "" {
 			parts := strings.SplitN(repo, "/", 2)
 			installationID, err = provider.FindInstallationForRepo(r.Context(), parts[0], parts[1])
 		} else {
