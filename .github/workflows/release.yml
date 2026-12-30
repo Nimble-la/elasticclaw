@@ -83,6 +83,12 @@ jobs:
             echo "::error::Set MINISIGN_PUBLIC_KEY in this workflow and the MINISIGN_SECRET_KEY secret (see NIMBLE.md, Release signing)."
             exit 1
           fi
+          # Ed25519 keys start with RW. minisign 2 creates another type by default,
+          # which neither the signing step nor the binaries support.
+          if [[ "$MINISIGN_PUBLIC_KEY" != RW* ]]; then
+            echo "::error::MINISIGN_PUBLIC_KEY is not an Ed25519 key. Create the pair again as described in NIMBLE.md, Release signing."
+            exit 1
+          fi
           # The linker silently ignores -X if this is renamed or made a constant.
           if ! grep -q '^var ReleaseMinisignPublicKey = ' pkg/install/minisign.go; then
             echo "::error::pkg/install.ReleaseMinisignPublicKey is not a variable: binaries would skip signature checks."
