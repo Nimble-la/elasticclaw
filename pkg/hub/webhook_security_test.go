@@ -195,6 +195,22 @@ func TestWebhookWarningsDoNotGrowWithUnknownWorkspaces(t *testing.T) {
 	}
 }
 
+func TestWebhookWorkspaceNameVariantsKeepSecret(t *testing.T) {
+	for _, integration := range []string{"linear", "shortcut", "github-issues", "jira"} {
+		s := newWebhookSecurityServer(t, false)
+		saveWebhookTestWorkspace(t, "secured", integration, testWebhookSecret)
+		for _, name := range []string{"SECURED", "secured%20", "%20Secured"} {
+			path := "/api/workspaces/" + name + "/webhooks/" + integration
+			if got := postTestWebhook(s, path, integration, ""); got != http.StatusUnauthorized {
+				t.Errorf("%s %s: unsigned got %d, want 401", integration, name, got)
+			}
+			if got := postTestWebhook(s, path, integration, testWebhookSecret); got != http.StatusOK {
+				t.Errorf("%s %s: signed got %d, want 200", integration, name, got)
+			}
+		}
+	}
+}
+
 func TestDoctorReportsUnsignedWebhooks(t *testing.T) {
 	for _, strict := range []bool{false, true} {
 		s := newWebhookSecurityServer(t, strict)
