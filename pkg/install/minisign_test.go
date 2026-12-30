@@ -116,3 +116,35 @@ func TestFetchSignedReleaseChecksums(t *testing.T) {
 		})
 	}
 }
+
+// Release builds set the key with -X, which only works on a variable. This stops
+// compiling if ReleaseMinisignPublicKey becomes a constant again.
+func TestFetchReleaseChecksumsUsesReleaseKey(t *testing.T) {
+	message := []byte(strings.Repeat("a", 64) + "  asset\n")
+	key, signature := signedMinisign(t, message, "ED", "elasticclaw v2")
+	previous := ReleaseMinisignPublicKey
+	t.Cleanup(func() { ReleaseMinisignPublicKey = previous })
+	ReleaseMinisignPublicKey = key
+
+	signed := true
+	client := &http.Client{Transport: checksumTransport(func(req *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		switch {
+		case !strings.HasSuffix(req.URL.Path, ".minisig"):
+			w.Write(message)
+		case signed:
+			w.Write(signature)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+		return w.Result(), nil
+	})}
+	const baseURL = "https://example.com/download/v2"
+	if _, err := FetchReleaseChecksums(context.Background(), client, baseURL); err != nil {
+		t.Fatalf("rejected signed release: %v", err)
+	}
+	signed = false
+	if _, err := FetchReleaseChecksums(context.Background(), client, baseURL); err == nil {
+		t.Fatal("accepted unsigned release")
+	}
+}
