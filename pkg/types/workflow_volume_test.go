@@ -62,3 +62,25 @@ func TestWorkflowVolumeValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateVolumeMount(t *testing.T) {
+	for _, mount := range []string{
+		"/mnt/data", "/data", "/opt/tools", "/var/cache/app", "/etcetera",
+		"/home/daytona/data", "/home/daytona/.cache/go-build", "/root/.npm",
+	} {
+		if err := ValidateVolumeMount(mount); err != nil {
+			t.Errorf("%s: %v", mount, err)
+		}
+	}
+	for _, mount := range []string{
+		"", "data", "/", "//", "/mnt/../etc", "/workspace", "/workspace/repo",
+		"/home/daytona/.openclaw/workspace/x",
+		"/etc", "/etc/", "//etc/cron.d", "/./usr/local/bin", "/var/run", "/proc/1",
+		"/home", "/home/daytona", "/home/claw/", "/root",
+		"/root/.ssh", "/home/claw/.openclaw", "/home/daytona/.config/gh", "/mnt/.hidden/x",
+	} {
+		if err := ValidateVolumeMount(mount); err == nil {
+			t.Errorf("%q: accepted", mount)
+		}
+	}
+}

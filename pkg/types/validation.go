@@ -1,6 +1,7 @@
 package types
 
 import (
+	"errors"
 	"fmt"
 	"path"
 	"regexp"
@@ -360,6 +361,48 @@ func workflowTriggerReposAreRepoSelectors(w *WorkflowConfig) bool {
 	}
 }
 
+// systemMounts are directories whose contents belong to the sandbox image.
+var systemMounts = []string{
+	"/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/nix", "/proc",
+	"/run", "/sbin", "/sys", "/usr", "/var/lib", "/var/run",
+}
+
+// cacheDirs are the only hidden directories a volume may use. Others hold
+// logins, SSH keys, or the agent's own configuration.
+var cacheDirs = map[string]bool{
+	".cache": true, ".gradle": true, ".m2": true, ".npm": true, ".pnpm-store": true, ".yarn": true,
+}
+
+// ValidateVolumeMount reports whether a volume may be mounted at mount in a
+// sandbox. The hub and claw-bridge both apply it, for every provider.
+func ValidateVolumeMount(mount string) error {
+	mount = strings.TrimSpace(mount)
+	if !strings.HasPrefix(mount, "/") {
+		return errors.New("must be an absolute path")
+	}
+	if strings.Contains(mount, "..") {
+		return errors.New("must not contain path traversal")
+	}
+	clean := path.Clean(mount)
+	if clean == "/" || strings.HasPrefix(clean, "/workspace") || strings.HasPrefix(clean, "/home/daytona/.openclaw/workspace") {
+		return errors.New("must be outside the repository workspace")
+	}
+	for _, dir := range systemMounts {
+		if clean == dir || strings.HasPrefix(clean, dir+"/") {
+			return fmt.Errorf("must be outside the system directory %s", dir)
+		}
+	}
+	if clean == "/root" || clean == "/home" || path.Dir(clean) == "/home" {
+		return errors.New("must be inside a home directory, not the home directory itself")
+	}
+	for _, part := range strings.Split(clean, "/") {
+		if strings.HasPrefix(part, ".") && !cacheDirs[part] {
+			return fmt.Errorf("must not use the hidden directory %s", part)
+		}
+	}
+	return nil
+}
+
 func validateWorkflowVolume(workflowName string, index int, volume WorkflowVolume, seen map[string]struct{}) error {
 	name := strings.TrimSpace(volume.Name)
 	if name == "" {
@@ -381,13 +424,10 @@ func validateWorkflowVolume(workflowName string, index int, volume WorkflowVolum
 	if mount == "" || !strings.HasPrefix(mount, "/") {
 		return fmt.Errorf("workflow %q: volumes[%d].mount must be an absolute path outside the repository", workflowName, index)
 	}
-	if strings.Contains(mount, "..") {
-		return fmt.Errorf("workflow %q: volumes[%d].mount must not contain path traversal", workflowName, index)
+	if err := ValidateVolumeMount(mount); err != nil {
+		return fmt.Errorf("workflow %q: volumes[%d].mount %w", workflowName, index, err)
 	}
-	if mount == "/" || strings.HasPrefix(mount, "/home/daytona/.openclaw/workspace") || strings.HasPrefix(mount, "/workspace") {
-		return fmt.Errorf("workflow %q: volumes[%d].mount must be outside the repository workspace", workflowName, index)
-	}
-	mountKey := "mount:" + mount
+	mountKey := "mount:" + path.Clean(mount)
 	if _, ok := seen[mountKey]; ok {
 		return fmt.Errorf("workflow %q: duplicate volume mount %q", workflowName, mount)
 	}
