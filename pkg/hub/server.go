@@ -192,6 +192,7 @@ type Server struct {
 	modelAuthRefreshMu  sync.Mutex
 	modelAuthPending    map[string]string // rotated auth state awaiting durable config persistence
 	grokTokenEndpoint   string            // test seam; defaults to the xAI OAuth token endpoint
+	codexTokenEndpoint  string            // test seam; defaults to the OpenAI OAuth token endpoint
 	pollWarningMu       sync.Mutex
 	pollWarnings        map[string]struct{}
 	noProgressMu        sync.Mutex // serializes pause/resume state across the DB and active connection
@@ -3184,10 +3185,10 @@ func (s *Server) handleClawWS(w http.ResponseWriter, r *http.Request) {
 	}
 	modelAuthAuthorized := s.validModelAuthToken(clawID, rp.ModelAuthToken)
 	if modelAuthAuthorized {
-		credential, credentialErr := s.managedGrokCredential(context.WithValue(ctx, ctxTenantKey{}, tenantID), clawID)
+		credential, credentialErr := s.managedModelCredential(context.WithValue(ctx, ctxTenantKey{}, tenantID), clawID)
 		if credentialErr == nil {
 			ackPayload["model_auth_credential"] = credential
-		} else if !errors.Is(credentialErr, errManagedGrokNotConfigured) {
+		} else if !errors.Is(credentialErr, errManagedModelAuthNotConfigured) {
 			logModelAuthRefreshError(clawID, credentialErr)
 			ackPayload["model_auth_error"] = "managed model authentication is unavailable"
 		}
@@ -3937,9 +3938,9 @@ func (s *Server) handleClawWS(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			s.goBG("model auth sync", func() {
-				credential, err := s.managedGrokCredential(context.WithValue(ctx, ctxTenantKey{}, tenantID), clawID)
+				credential, err := s.managedModelCredential(context.WithValue(ctx, ctxTenantKey{}, tenantID), clawID)
 				if err != nil {
-					if !errors.Is(err, errManagedGrokNotConfigured) {
+					if !errors.Is(err, errManagedModelAuthNotConfigured) {
 						logModelAuthRefreshError(clawID, err)
 					}
 					return

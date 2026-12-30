@@ -4326,10 +4326,70 @@ func syncOpenClawOAuthAuth() error {
 type managedModelAuthCredential struct {
 	Provider string `json:"provider"`
 	Access   string `json:"access"`
+	IDToken  string `json:"id_token"`
 	Expires  int64  `json:"expires"`
 }
 
-const managedGrokAuthSyncInterval = 5 * time.Minute
+const managedModelAuthSyncInterval = 5 * time.Minute
+
+// usesManagedModelAuth reports whether the hub refreshes this claw's login.
+func usesManagedModelAuth() bool {
+	switch strings.TrimSpace(os.Getenv("ELASTICCLAW_MODEL_AUTH_PROVIDER")) {
+	case "grok", "codex":
+		return true
+	}
+	return false
+}
+
+func applyManagedModelCredential(credential managedModelAuthCredential) error {
+	if credential.Provider != "codex" {
+		return applyManagedGrokOAuthCredential(credential)
+	}
+	if credential.Access == "" {
+		return fmt.Errorf("managed Codex credential response is incomplete")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fmt.Errorf("home dir: %w", err)
+	}
+	return writeManagedCodexCredential(home, credential)
+}
+
+// writeManagedCodexCredential updates the file that both the Codex CLI and
+// OpenClaw read. A running Codex rereads it before it tries to refresh.
+func writeManagedCodexCredential(home string, credential managedModelAuthCredential) error {
+	authPath := filepath.Join(home, ".codex", "auth.json")
+	data, err := os.ReadFile(authPath)
+	if err != nil {
+		return fmt.Errorf("read Codex auth: %w", err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(data, &document); err != nil {
+		return fmt.Errorf("parse Codex auth: %w", err)
+	}
+	tokens, _ := document["tokens"].(map[string]any)
+	if tokens == nil {
+		return fmt.Errorf("Codex auth file has no tokens")
+	}
+	if tokens["access_token"] == credential.Access && tokens["refresh_token"] == "elasticclaw-managed" {
+		return nil
+	}
+	tokens["access_token"] = credential.Access
+	tokens["refresh_token"] = "elasticclaw-managed"
+	if credential.IDToken != "" {
+		tokens["id_token"] = credential.IDToken
+	}
+	document["last_refresh"] = time.Now().UTC().Format(time.RFC3339Nano)
+	updated, err := json.MarshalIndent(document, "", "  ")
+	if err != nil {
+		return err
+	}
+	tempPath := authPath + ".tmp"
+	if err := os.WriteFile(tempPath, append(updated, '\n'), 0600); err != nil {
+		return err
+	}
+	return os.Rename(tempPath, authPath)
+}
 
 func applyManagedGrokOAuthCredential(credential managedModelAuthCredential) error {
 	if credential.Provider != "xai" || credential.Access == "" || credential.Expires <= 0 {
@@ -5788,7 +5848,7 @@ func runHubLoop(ctx context.Context, wsURL, clawID, clawName, templateName, toke
 	}
 	var lastModelAuthSync atomic.Int64
 	if registered.ModelAuthCredential != nil {
-		if err := applyManagedGrokOAuthCredential(*registered.ModelAuthCredential); err != nil {
+		if err := applyManagedModelCredential(*registered.ModelAuthCredential); err != nil {
 			return fmt.Errorf("apply registered model credential: %w", err)
 		}
 		lastModelAuthSync.Store(time.Now().UnixNano())
@@ -5907,8 +5967,8 @@ func runHubLoop(ctx context.Context, wsURL, clawID, clawName, templateName, toke
 		conn.CloseNow()
 	}, func() {
 		lastSyncUnixNano := lastModelAuthSync.Load()
-		if strings.TrimSpace(os.Getenv("ELASTICCLAW_MODEL_AUTH_PROVIDER")) == "grok" &&
-			(lastSyncUnixNano == 0 || time.Since(time.Unix(0, lastSyncUnixNano)) >= managedGrokAuthSyncInterval) {
+		if usesManagedModelAuth() &&
+			(lastSyncUnixNano == 0 || time.Since(time.Unix(0, lastSyncUnixNano)) >= managedModelAuthSyncInterval) {
 			if err := writeHub(hubMsg{Type: "model_auth_sync"}); err == nil {
 				lastModelAuthSync.Store(time.Now().UnixNano())
 			}
@@ -6033,7 +6093,7 @@ func runHubLoop(ctx context.Context, wsURL, clawID, clawName, templateName, toke
 			var credential managedModelAuthCredential
 			if err := json.Unmarshal(msg.Payload, &credential); err != nil {
 				log.Printf("[model-auth] invalid managed credential: %v", err)
-			} else if err := applyManagedGrokOAuthCredential(credential); err != nil {
+			} else if err := applyManagedModelCredential(credential); err != nil {
 				log.Printf("[model-auth] apply managed credential: %v", err)
 			} else {
 				lastModelAuthSync.Store(time.Now().UnixNano())

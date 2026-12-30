@@ -1028,14 +1028,14 @@ func TestBuildModelAuthEnvUsesSelectedProfile(t *testing.T) {
 			{Name: "codex-main", Provider: "codex", AuthProfile: "codex-profile", Default: true},
 		},
 		ModelAuthProfiles: []*types.ModelAuthProfileConfig{
-			{Name: "codex-profile", Provider: "codex", AuthState: "encoded-state"},
+			{Name: "codex-profile", Provider: "codex", AuthState: "eyJmaWxlcyI6e319"},
 		},
 	}
 
 	env := buildModelAuthEnv(cfg, "codex-main")
 
 	assertContains(t, env, "ELASTICCLAW_MODEL_AUTH_PROVIDER=\"codex\"", "exports auth provider")
-	assertContains(t, env, "ELASTICCLAW_MODEL_AUTH_STATE=\"encoded-state\"", "exports auth state")
+	assertContains(t, env, "ELASTICCLAW_MODEL_AUTH_STATE=\"eyJmaWxlcyI6e319\"", "exports auth state")
 }
 
 func TestBuildModelAuthRestoreShellRejectsParentDirectory(t *testing.T) {

@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -5145,5 +5146,47 @@ func TestInstalledCodexPluginReadsNestedAndFlatOutput(t *testing.T) {
 				t.Fatalf("installedCodexPlugin() = %+v, %v", info, err)
 			}
 		})
+	}
+}
+
+func TestUsesManagedModelAuth(t *testing.T) {
+	for provider, want := range map[string]bool{"grok": true, "codex": true, "anthropic": false, "": false} {
+		t.Setenv("ELASTICCLAW_MODEL_AUTH_PROVIDER", provider)
+		if got := usesManagedModelAuth(); got != want {
+			t.Errorf("%q: got %v", provider, got)
+		}
+	}
+}
+
+func TestWriteManagedCodexCredential(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".codex", "auth.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"old","refresh_token":"secret","id_token":"id-1","account_id":"acct"},"last_refresh":"2020-01-01T00:00:00Z"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeManagedCodexCredential(home, managedModelAuthCredential{Provider: "codex", Access: "new"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		AuthMode    string            `json:"auth_mode"`
+		Tokens      map[string]string `json:"tokens"`
+		LastRefresh time.Time         `json:"last_refresh"`
+	}
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"access_token": "new", "refresh_token": "elasticclaw-managed", "id_token": "id-1", "account_id": "acct"}
+	if got.AuthMode != "chatgpt" || !reflect.DeepEqual(got.Tokens, want) || time.Since(got.LastRefresh) > time.Minute {
+		t.Fatalf("auth = %s", data)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("mode = %v, %v", info.Mode(), err)
 	}
 }
