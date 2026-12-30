@@ -1182,11 +1182,15 @@ func (s *Server) checkAuth(cfg *types.HubConfig) []DoctorCheck {
 			len(cfg.Auth.GitHubOAuth.AllowedOrgs) == 0 &&
 			len(cfg.Auth.GitHubOAuth.AllowedTeams) == 0 {
 			authIssues++
+			effect := "Any GitHub user can sign in. Set an allowlist, then set security.require_oauth_allowlist: true in hub.yaml."
+			if cfg.Security.RequireOAuthAllowlist {
+				effect = "All GitHub sign-ins are rejected because security.require_oauth_allowlist is on."
+			}
 			checks = append(checks, DoctorCheck{
 				Category:    "auth",
 				Severity:    "warning",
 				Title:       "GitHub OAuth has no access restrictions",
-				Description: "GitHub OAuth is configured but no allowed users, orgs, or teams are set. Any GitHub user can sign in.",
+				Description: "GitHub OAuth is configured but no allowed users, orgs, or teams are set. " + effect,
 				OK:          false,
 				FixAction: &FixAction{
 					Type:   "navigate",

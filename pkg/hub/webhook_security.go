@@ -58,6 +58,20 @@ func (s *Server) allowUnsignedWebhook(integration, source string) bool {
 	return true
 }
 
+// allowOpenGitHubOAuth reports whether any GitHub user may sign in when no
+// allowlist is configured. Must be called without s.mu held.
+func (s *Server) allowOpenGitHubOAuth() bool {
+	s.mu.RLock()
+	strict := s.hubCfg != nil && s.hubCfg.Security.RequireOAuthAllowlist
+	s.mu.RUnlock()
+	if strict {
+		s.warnSecurityOnce("GitHub OAuth sign-in rejected: no allowlist is configured and security.require_oauth_allowlist is on; set allowed_users, allowed_orgs or allowed_teams under auth.github_oauth")
+		return false
+	}
+	s.warnSecurityOnce("GitHub OAuth admits any GitHub user: no allowlist is configured; set allowed_users, allowed_orgs or allowed_teams under auth.github_oauth, then set security.require_oauth_allowlist: true in hub.yaml")
+	return true
+}
+
 // warnSecurityOnce logs each distinct warning once per process.
 func (s *Server) warnSecurityOnce(format string, args ...any) {
 	msg := fmt.Sprintf(format, args...)

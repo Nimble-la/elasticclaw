@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -222,6 +223,42 @@ func TestDoctorReportsUnsignedWebhooks(t *testing.T) {
 			if desc := got[title]; desc == "" || strings.Contains(desc, "rejected") != strict {
 				t.Errorf("strict=%v: %q description = %q", strict, title, desc)
 			}
+		}
+	}
+}
+
+func TestGitHubOAuthAllowlistPolicy(t *testing.T) {
+	for _, strict := range []bool{false, true} {
+		s := &Server{hubCfg: &types.HubConfig{Security: types.SecurityConfig{RequireOAuthAllowlist: strict}}}
+		output := captureSecurityLog(t)
+		for range 2 {
+			allowed, err := s.githubCheckAllowlist(context.Background(), &types.GitHubOAuthConfig{}, "", "anyone")
+			if err != nil || allowed == strict {
+				t.Errorf("strict=%v: allowed=%v err=%v", strict, allowed, err)
+			}
+		}
+		if got := strings.Count(output.String(), "[security] WARNING GitHub OAuth"); got != 1 {
+			t.Errorf("strict=%v: got %d warnings, want 1: %s", strict, got, output)
+		}
+
+		cfg := &types.GitHubOAuthConfig{AllowedUsers: []string{"member"}}
+		for login, want := range map[string]bool{"member": true, "stranger": false} {
+			if allowed, err := s.githubCheckAllowlist(context.Background(), cfg, "", login); err != nil || allowed != want {
+				t.Errorf("strict=%v %s: allowed=%v err=%v", strict, login, allowed, err)
+			}
+		}
+	}
+}
+
+func TestDoctorReportsOpenGitHubOAuth(t *testing.T) {
+	for _, strict := range []bool{false, true} {
+		cfg := &types.HubConfig{
+			Auth:     &types.AuthConfig{GitHubOAuth: &types.GitHubOAuthConfig{ClientID: "id", ClientSecret: "test"}},
+			Security: types.SecurityConfig{RequireOAuthAllowlist: strict},
+		}
+		checks := (&Server{hubCfg: cfg}).checkAuth(cfg)
+		if len(checks) != 1 || checks[0].OK || strings.Contains(checks[0].Description, "rejected") != strict {
+			t.Errorf("strict=%v: %+v", strict, checks)
 		}
 	}
 }

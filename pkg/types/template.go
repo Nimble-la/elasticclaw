@@ -520,6 +520,9 @@ type SecurityConfig struct {
 	// RequireWebhookSecrets is off by default. When off, webhooks with no secret
 	// configured log a warning and are accepted; when on, they are rejected.
 	RequireWebhookSecrets bool `yaml:"require_webhook_secrets"`
+	// RequireOAuthAllowlist is off by default. When off, GitHub OAuth without
+	// allowed users, orgs or teams admits any GitHub user; when on, it admits none.
+	RequireOAuthAllowlist bool `yaml:"require_oauth_allowlist"`
 }
 
 type HubConfig struct {
