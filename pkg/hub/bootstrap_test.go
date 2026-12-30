@@ -1770,7 +1770,7 @@ func TestGitHubCredentialHelper_RequiresAndVerifiesGitRegistration(t *testing.T)
 		GitHubApps: []*types.GitHubAppConfig{{AppID: 123}},
 		ClawToken:  "test-claw-token",
 	}
-	script := buildGitHubCredentialHelper(cfg, "https://hub.example.com", "claw-123", nil)
+	script := buildGitHubCredentialHelper(cfg.ClawToken, "https://hub.example.com", "claw-123", nil)
 
 	assertContains(t, script, "set -euo pipefail", "strict shell mode")
 	assertContains(t, script, `if [ -z "${HOME:-}" ]; then`, "HOME fallback")
@@ -1820,14 +1820,14 @@ func TestBuildGitHubCredentialHelperBuildsWhenClawTokenPresent(t *testing.T) {
 	// hub-level GitHubApps are not required to *build* the script (workspace
 	// apps are enough for shouldInstall). Missing claw token still skips.
 	cfg := &types.HubConfig{ClawToken: "test-claw-token"}
-	script := buildGitHubCredentialHelper(cfg, "https://hub.example.com", "claw-123", []types.GitHubRepoAccess{{Repo: "o/r"}})
+	script := buildGitHubCredentialHelper(cfg.ClawToken, "https://hub.example.com", "claw-123", []types.GitHubRepoAccess{{Repo: "o/r"}})
 	if strings.HasPrefix(script, githubCredentialHelperSkipPrefix) {
 		t.Fatalf("expected install script when claw token present, got skip:\n%s", script)
 	}
 	assertContains(t, script, "/usr/local/bin/elasticclaw-git-credentials", "helper binary path")
 	assertContains(t, script, "https://hub.example.com/api/github/token/claw-123", "token URL")
 
-	skip := buildGitHubCredentialHelper(&types.HubConfig{}, "https://hub.example.com", "claw-123", nil)
+	skip := buildGitHubCredentialHelper("", "https://hub.example.com", "claw-123", nil)
 	if !strings.HasPrefix(skip, githubCredentialHelperSkipPrefix) {
 		t.Fatalf("expected skip without claw token, got:\n%s", skip)
 	}

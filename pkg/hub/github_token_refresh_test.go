@@ -811,7 +811,7 @@ func TestReplicatedCredentialHelperInstallsDynamicGhTokenProfileAndWrapper(t *te
 		GitHubApps: []*types.GitHubAppConfig{{AppID: 123}},
 		ClawToken:  "test-claw-token",
 	}
-	script := buildGitHubCredentialHelper(cfg, "https://hub.example.com", "claw-123", nil)
+	script := buildGitHubCredentialHelper(cfg.ClawToken, "https://hub.example.com", "claw-123", nil)
 
 	if strings.Contains(script, "printf 'export GH_TOKEN=%s") {
 		t.Fatalf("replicated helper writes static GH_TOKEN format:\n%s", script)

@@ -508,11 +508,23 @@ type S3ArtifactStorageConfig struct {
 	PathStyle       bool   `yaml:"path_style,omitempty" json:"pathStyle,omitempty"`
 }
 
-// SecurityConfig controls supply-chain enforcement.
+// Values of SecurityConfig.ClawTokenMode.
+const (
+	ClawTokenModeShared   = "shared"
+	ClawTokenModePerClaw  = "per_claw"
+	ClawTokenModeRequired = "required"
+)
+
+// SecurityConfig controls optional hardening that existing setups may not meet.
 type SecurityConfig struct {
 	// StrictSupplyChain is off by default. When off, supply-chain checks that
 	// cannot be satisfied log a warning and continue; when on, they fail closed.
 	StrictSupplyChain bool `yaml:"strict_supply_chain"`
+	// ClawTokenMode is the rollout stage of per-claw tokens. "shared" (default)
+	// gives every claw the hub's claw_token; "per_claw" gives new and restored
+	// claws their own token and still accepts the shared one; "required" also
+	// rejects the shared token, which cuts off claws created before "per_claw".
+	ClawTokenMode string `yaml:"claw_token_mode,omitempty"`
 }
 
 type HubConfig struct {

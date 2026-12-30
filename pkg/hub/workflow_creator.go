@@ -379,8 +379,8 @@ func (s *Server) createClawFromWorkflowWithOptions(workspace *types.WorkspaceCon
 // resolveClawEnv reconstructs the environment supplied to a claw. Workspace
 // secrets intentionally take precedence over hub secrets for all secret refs.
 func (s *Server) resolveClawEnv(workspaceName string, workflow *types.WorkflowConfig, tmplCfg *types.TemplateConfig, clawID string) (map[string]string, map[string]string, error) {
+	clawToken := s.clawTokenFor(clawID)
 	s.mu.RLock()
-	clawToken := s.hubCfg.ClawToken
 	hubSecrets := s.hubCfg.Secrets
 	s.mu.RUnlock()
 	workspaceSecrets, err := loadWorkspaceSecrets(workspaceName)

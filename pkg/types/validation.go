@@ -1189,6 +1189,12 @@ func (h *HubConfig) Validate() error {
 		return fmt.Errorf("hub config is nil")
 	}
 
+	switch h.Security.ClawTokenMode {
+	case "", ClawTokenModeShared, ClawTokenModePerClaw, ClawTokenModeRequired:
+	default:
+		return fmt.Errorf("security.claw_token_mode: %q is not one of %s, %s, %s", h.Security.ClawTokenMode, ClawTokenModeShared, ClawTokenModePerClaw, ClawTokenModeRequired)
+	}
+
 	// Validate factories
 	for i, factory := range h.Factories {
 		if err := factory.Validate(); err != nil {

@@ -643,14 +643,11 @@ func (s *Server) dispatchCheckpoint(ctx context.Context, cc *clawConn, clawID, c
 	s.checkpointWaiters[checkpointID] = ch
 	s.checkpointMu.Unlock()
 
-	s.mu.RLock()
-	clawToken := s.hubCfg.ClawToken
-	s.mu.RUnlock()
 	payload := types.CheckpointCreatePayload{
 		CheckpointID: checkpointID,
 		Reason:       reason,
 		HubURL:       s.clawHubURL(),
-		ClawToken:    clawToken,
+		ClawToken:    s.clawTokenFor(clawID),
 	}
 	if err := wsjson.Write(ctx, cc.conn, types.WSMessage{Type: "checkpoint_create", Payload: payload}); err != nil {
 		s.finishCheckpointRequest(clawID, checkpointID)
@@ -843,7 +840,7 @@ func (s *Server) handleCheckpointBlobUpload(w http.ResponseWriter, r *http.Reque
 	if token == "" {
 		token = r.URL.Query().Get("claw_token")
 	}
-	if _, err := s.tenantByClawToken(token); err != nil {
+	if _, err := s.resolveClawToken(token); err != nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -898,7 +895,7 @@ func (s *Server) authenticateCheckpointClaw(w http.ResponseWriter, r *http.Reque
 	if token == "" {
 		token = r.URL.Query().Get("claw_token")
 	}
-	resolvedTenant, err := s.tenantByClawToken(token)
+	identity, err := s.resolveClawToken(token)
 	if err != nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return "", "", false
@@ -912,7 +909,7 @@ func (s *Server) authenticateCheckpointClaw(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return "", "", false
 	}
-	if tenantID != resolvedTenant {
+	if tenantID != identity.tenantID || !identity.allows(clawID) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return "", "", false
 	}

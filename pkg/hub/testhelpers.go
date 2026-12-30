@@ -75,6 +75,9 @@ func NewTestServerWithConfig(t interface {
 		ticketMetadataEnrichment: make(chan struct{}, 32),
 		ticketCursorKey:          randomTicketCursorKey(),
 	}
+	if err := s.loadClawTokenKey(); err != nil {
+		panic("NewTestServerWithConfig: claw token key: " + err.Error())
+	}
 	s.attachLLMUsageLimitsToDependencyStatus(s.dependencyStatus)
 	// Register routes (same as Run but without serving web UI or starting relay)
 	mux := http.NewServeMux()

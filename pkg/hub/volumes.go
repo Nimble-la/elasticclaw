@@ -291,7 +291,7 @@ func (s *Server) dispatchVolumeAttach(ctx context.Context, cc *clawConn, volume 
 		Mode:       volume.Mode,
 		Mount:      volume.Mount,
 		HubURL:     s.clawHubURL(),
-		ClawToken:  s.hubCfg.ClawToken,
+		ClawToken:  s.clawTokenFor(cc.id),
 	}
 	if err := wsjson.Write(ctx, cc.conn, types.WSMessage{Type: "volume_attach", Payload: payload}); err != nil {
 		return err
@@ -375,7 +375,7 @@ func (s *Server) dispatchVolumeSync(ctx context.Context, cc *clawConn, volume wo
 		Mode:       volume.Mode,
 		Mount:      volume.Mount,
 		HubURL:     s.clawHubURL(),
-		ClawToken:  s.hubCfg.ClawToken,
+		ClawToken:  s.clawTokenFor(cc.id),
 	}
 	if err := wsjson.Write(ctx, cc.conn, types.WSMessage{Type: "volume_sync", Payload: payload}); err != nil {
 		return err
@@ -399,10 +399,10 @@ func (s *Server) handleVolumeArchive(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "lease required", http.StatusBadRequest)
 		return
 	}
-	if !s.authenticateClawToken(w, r) {
+	clawID := strings.TrimSpace(r.Header.Get("X-Claw-ID"))
+	if !s.authenticateVolumeClaw(w, r, clawID) {
 		return
 	}
-	clawID := strings.TrimSpace(r.Header.Get("X-Claw-ID"))
 	accessToken := strings.TrimSpace(r.Header.Get("X-Volume-Token"))
 	if clawID == "" || accessToken == "" {
 		http.Error(w, "volume lease credentials required", http.StatusUnauthorized)
@@ -503,15 +503,12 @@ func (s *Server) volumeLeaseManifest(ctx context.Context, leaseID, clawID, acces
 	return digest, err
 }
 
-func (s *Server) authenticateClawToken(w http.ResponseWriter, r *http.Request) bool {
+func (s *Server) authenticateVolumeClaw(w http.ResponseWriter, r *http.Request, clawID string) bool {
 	token := r.Header.Get("X-Claw-Token")
 	if token == "" {
 		token = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	}
-	s.mu.RLock()
-	want := s.hubCfg.ClawToken
-	s.mu.RUnlock()
-	if token == "" || want == "" || token != want {
+	if !s.validClawToken(token, clawID) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return false
 	}
