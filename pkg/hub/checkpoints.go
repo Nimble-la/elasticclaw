@@ -1197,9 +1197,10 @@ func (s *Server) restoreCheckpointFiles(checkpointID string) ([]types.Checkpoint
 	}
 	// Checkpoints taken by older bridges still carry the OpenClaw agent
 	// database's -wal and -shm files; restoring them corrupts the live one.
+	// They also carry the old sandbox's OpenClaw config and device identity.
 	kept := files[:0]
 	for _, f := range files {
-		if !types.IsOpenClawAgentDBFile(f.Path) {
+		if !types.IsOpenClawAgentDBFile(f.Path) && !types.IsSandboxOwnedOpenClawFile(f.Path) {
 			kept = append(kept, f)
 		}
 	}
@@ -1417,9 +1418,9 @@ func (s *Server) restoreCheckpointToSSH(clawID, user, host string) (string, erro
 // then reapply through run when restore applied a checkpoint. The decision
 // follows restore's outcome rather than a check made before it, so a
 // checkpoint claimed while provisioning is still re-applied. The overlay
-// rewrites ~/.openclaw/openclaw.json and the legacy auth profiles after
-// bootstrap registered the providers, so a checkpoint older than a
-// multi-provider claw's registration would drop its extras. reapply is
+// can rewrite the legacy auth profiles after bootstrap registered the providers,
+// so a checkpoint older than a multi-provider claw's registration would drop
+// its extras. reapply is
 // openClawLLMBootstrap.RestoreReapply: "" for single-provider claws, which
 // keeps their provisioning unchanged. A failing reapply only logs, as a
 // failing extra never aborts bootstrap.

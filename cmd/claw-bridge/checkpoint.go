@@ -148,8 +148,7 @@ func collectCheckpointFiles() ([]checkpointLocalFile, error) {
 		label string
 	}{
 		{filepath.Join(home, ".openclaw", "workspace"), "workspace"},
-		{filepath.Join(home, ".openclaw", "openclaw.json"), ".openclaw/openclaw.json"},
-		{filepath.Join(home, ".openclaw", "identity"), ".openclaw/identity"},
+		// Not openclaw.json or identity/: see types.IsSandboxOwnedOpenClawFile.
 		{filepath.Join(home, ".openclaw", "agents"), ".openclaw/agents"},
 	}
 	var out []checkpointLocalFile

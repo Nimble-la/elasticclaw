@@ -51,6 +51,7 @@ func TestCollectCheckpointFilesExcludesSessionsAndAuthProfiles(t *testing.T) {
 		".openclaw/workspace/src/main.go":                       "package main",
 		".openclaw/workspace/sessions/data.json":                "[]",
 		".openclaw/openclaw.json":                               "{}",
+		".openclaw/identity/device.json":                        "{}",
 		".openclaw/agents/main/agent/openclaw-agent.sqlite":     "sqlite",
 		".openclaw/agents/main/agent/openclaw-agent.sqlite-wal": "wal",
 		".openclaw/agents/main/agent/openclaw-agent.sqlite-shm": "shm",
@@ -84,8 +85,10 @@ func TestCollectCheckpointFilesExcludesSessionsAndAuthProfiles(t *testing.T) {
 	if !byPath["workspace/sessions/data.json"] {
 		t.Errorf("expected workspace sessions folder to be checkpointed, got paths: %v", byPath)
 	}
-	if !byPath[".openclaw/openclaw.json"] {
-		t.Errorf("expected openclaw.json to be checkpointed, got paths: %v", byPath)
+	for _, p := range []string{".openclaw/openclaw.json", ".openclaw/identity/device.json"} {
+		if byPath[p] {
+			t.Errorf("%s should be excluded from checkpoints", p)
+		}
 	}
 	if !byPath["workspace/openclaw-agent.sqlite-backup"] {
 		t.Errorf("a user's database backup should still be checkpointed, got paths: %v", byPath)
