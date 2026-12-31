@@ -262,6 +262,9 @@ func findWorkspaceIssueTracker(workspace, trackerType, name string) (workspaceIs
 }
 
 func workspaceIssueTrackerWebhookSecrets(workspace, trackerType string) []string {
+	if workspace != "" {
+		workspace, _ = canonicalWorkspaceName(workspace)
+	}
 	trackers, err := loadWorkspaceIssueTrackers(workspace)
 	if err != nil {
 		return nil

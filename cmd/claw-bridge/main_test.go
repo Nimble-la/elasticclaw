@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -691,8 +692,8 @@ func TestDockerGitHubCredentialHelperScriptDoesNotPersistClawToken(t *testing.T)
 	if !strings.Contains(script, `git credential fill`) {
 		t.Fatalf("helper script should verify credential fill before cloning:\n%s", script)
 	}
-	if !strings.Contains(script, `--data-urlencode "claw_token=$claw_token"`) {
-		t.Fatalf("helper script should URL-encode claw token at runtime:\n%s", script)
+	if !strings.Contains(script, `curl -sS -K -`) {
+		t.Fatalf("helper script should pass the claw token to curl on stdin:\n%s", script)
 	}
 	if !strings.Contains(script, `path=*`) {
 		t.Fatalf("helper script should parse the repo path from git credential input:\n%s", script)
@@ -708,7 +709,10 @@ func TestDockerGitHubCredentialHelperBinaryPassesRepoFromPath(t *testing.T) {
 		if r.URL.Path != "/api/github/token/claw-1" {
 			t.Errorf("path = %s, want /api/github/token/claw-1", r.URL.Path)
 		}
-		gotClawToken = r.URL.Query().Get("claw_token")
+		gotClawToken = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if strings.Contains(r.URL.RawQuery, "secret-token") {
+			t.Errorf("token in query: %s", r.URL.RawQuery)
+		}
 		gotRepo = r.URL.Query().Get("repo")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -5145,5 +5149,62 @@ func TestInstalledCodexPluginReadsNestedAndFlatOutput(t *testing.T) {
 				t.Fatalf("installedCodexPlugin() = %+v, %v", info, err)
 			}
 		})
+	}
+}
+
+func TestNewEnvRedactorRemovesSecretValues(t *testing.T) {
+	r := newEnvRedactor([]string{"CUSTOM_TOKEN=plain-value-1", "HOME=/home/agent-dir"})
+	if got := r.Text("cat out: plain-value-1 in /home/agent-dir"); got != "cat out: [redacted] in /home/agent-dir" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestRedactAndTruncateHandlesSecretAcrossTheCut(t *testing.T) {
+	input := strings.Repeat("a", 1990) + " ghp_" + strings.Repeat("b", 40) + strings.Repeat(" c", 10000)
+	got := redactAndTruncate(input, 2000)
+	if strings.Contains(got, "ghp_") || !strings.HasSuffix(got, "(truncated)") {
+		t.Fatalf("got %q", got[1980:])
+	}
+}
+
+func TestUsesManagedModelAuth(t *testing.T) {
+	for provider, want := range map[string]bool{"grok": true, "codex": true, "anthropic": false, "": false} {
+		t.Setenv("ELASTICCLAW_MODEL_AUTH_PROVIDER", provider)
+		if got := usesManagedModelAuth(); got != want {
+			t.Errorf("%q: got %v", provider, got)
+		}
+	}
+}
+
+func TestWriteManagedCodexCredential(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".codex", "auth.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"old","refresh_token":"secret","id_token":"id-1","account_id":"acct"},"last_refresh":"2020-01-01T00:00:00Z"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeManagedCodexCredential(home, managedModelAuthCredential{Provider: "codex", Access: "new"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		AuthMode    string            `json:"auth_mode"`
+		Tokens      map[string]string `json:"tokens"`
+		LastRefresh time.Time         `json:"last_refresh"`
+	}
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"access_token": "new", "refresh_token": "elasticclaw-managed", "id_token": "id-1", "account_id": "acct"}
+	if got.AuthMode != "chatgpt" || !reflect.DeepEqual(got.Tokens, want) || time.Since(got.LastRefresh) > time.Minute {
+		t.Fatalf("auth = %s", data)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("mode = %v, %v", info.Mode(), err)
 	}
 }

@@ -3,7 +3,9 @@ package hub
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -114,6 +116,7 @@ func (s *Server) runDoctorChecks(ctx context.Context) DoctorResponse {
 
 	// --- Integrations ---
 	checks = append(checks, s.checkIntegrations(hubCfg, diskCfg)...)
+	checks = append(checks, s.checkUnsignedWebhooks(hubCfg)...)
 
 	// --- GitHub Apps ---
 	checks = append(checks, s.checkGitHubApps(hubCfg)...)
@@ -1181,11 +1184,15 @@ func (s *Server) checkAuth(cfg *types.HubConfig) []DoctorCheck {
 			len(cfg.Auth.GitHubOAuth.AllowedOrgs) == 0 &&
 			len(cfg.Auth.GitHubOAuth.AllowedTeams) == 0 {
 			authIssues++
+			effect := "Any GitHub user can sign in. Set an allowlist, then set security.require_oauth_allowlist: true in hub.yaml."
+			if cfg.Security.RequireOAuthAllowlist {
+				effect = "All GitHub sign-ins are rejected because security.require_oauth_allowlist is on."
+			}
 			checks = append(checks, DoctorCheck{
 				Category:    "auth",
 				Severity:    "warning",
 				Title:       "GitHub OAuth has no access restrictions",
-				Description: "GitHub OAuth is configured but no allowed users, orgs, or teams are set. Any GitHub user can sign in.",
+				Description: "GitHub OAuth is configured but no allowed users, orgs, or teams are set. " + effect,
 				OK:          false,
 				FixAction: &FixAction{
 					Type:   "navigate",
@@ -1696,7 +1703,31 @@ func (s *Server) checkHubSettings(cfg *types.HubConfig) []DoctorCheck {
 		})
 	}
 
-	return checks
+	return append(checks, checkHubURL(cfg)...)
+}
+
+// checkHubURL warns when agents reach the hub over the internet without TLS.
+func checkHubURL(cfg *types.HubConfig) []DoctorCheck {
+	u, err := url.Parse(firstNonEmptyString(cfg.PublicURL, cfg.URL))
+	if err != nil || u.Scheme != "http" {
+		return nil
+	}
+	host := u.Hostname()
+	ip := net.ParseIP(host)
+	private := isLoopbackHost(host) || !strings.Contains(host, ".") || strings.HasSuffix(host, ".internal") || strings.HasSuffix(host, ".local")
+	if ip != nil {
+		private = ip.IsLoopback() || ip.IsPrivate()
+	}
+	if private {
+		return nil
+	}
+	return []DoctorCheck{{
+		Category:    "hub",
+		Severity:    "warning",
+		Title:       "Hub URL does not use HTTPS",
+		Description: fmt.Sprintf("Agents connect to %s without encryption, including their credentials. Use an https:// address in public_url.", u.Redacted()),
+		OK:          false,
+	}}
 }
 
 // lifecycleRoutesAgentIdle reports whether an enabled lifecycle block would

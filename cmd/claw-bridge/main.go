@@ -52,6 +52,7 @@ import (
 	"nhooyr.io/websocket/wsjson"
 
 	"github.com/elasticclaw/elasticclaw/pkg/cliversion"
+	"github.com/elasticclaw/elasticclaw/pkg/redact"
 	"github.com/elasticclaw/elasticclaw/pkg/types"
 	_ "modernc.org/sqlite"
 )
@@ -1182,13 +1183,25 @@ func cleanAgentActivity(a agentActivity) agentActivity {
 	a.SubagentName = sanitizeActivityText(a.SubagentName)
 	a.SubagentType = sanitizeActivityText(a.SubagentType)
 	a.SubagentModel = sanitizeActivityText(a.SubagentModel)
-	a.SubagentPrompt = sanitizeActivityTextLimit(truncateResult(a.SubagentPrompt, 500), 0)
-	// Truncate before redacting: results can be megabytes of tool output, and
-	// the redaction scan lowercases the remaining string once per replacer. A
-	// secret split by the cut still redacts — the prefix match runs to
-	// end-of-string. Redaction may grow the text slightly; that is fine.
-	a.Result = sanitizeActivityTextLimit(truncateResult(a.Result, 2000), 0)
+	a.SubagentPrompt = redactAndTruncate(a.SubagentPrompt, 500)
+	a.Result = redactAndTruncate(a.Result, 2000)
 	return a
+}
+
+// activityRedactor also removes, by value, the credentials this process was
+// started with, since a tool can print one without its name.
+var activityRedactor = sync.OnceValue(func() redact.Redactor {
+	return newEnvRedactor(os.Environ())
+})
+
+func newEnvRedactor(environ []string) redact.Redactor {
+	var values []string
+	for _, entry := range environ {
+		if name, value, ok := strings.Cut(entry, "="); ok && redact.IsSecretName(name) {
+			values = append(values, value)
+		}
+	}
+	return redact.New(values...)
 }
 
 func sanitizeActivityText(value string) string {
@@ -1200,29 +1213,28 @@ func sanitizeActivityTextLimit(value string, max int) string {
 	if value == "" {
 		return ""
 	}
-	replacers := []struct {
-		prefix string
-		value  string
-	}{
-		{"Bearer ", "Bearer [redacted]"},
-		{"token=", "token=[redacted]"},
-		{"access_token=", "access_token=[redacted]"},
-		{"api_key=", "api_key=[redacted]"},
-		{"OPENAI_API_KEY=", "OPENAI_API_KEY=[redacted]"},
-		{"ANTHROPIC_API_KEY=", "ANTHROPIC_API_KEY=[redacted]"},
-		{"FIREWORKS_API_KEY=", "FIREWORKS_API_KEY=[redacted]"},
-		{"OPENCODE_API_KEY=", "OPENCODE_API_KEY=[redacted]"},
-		{"XAI_API_KEY=", "XAI_API_KEY=[redacted]"},
-		{"GITHUB_TOKEN=", "GITHUB_TOKEN=[redacted]"},
-		{"GH_TOKEN=", "GH_TOKEN=[redacted]"},
-	}
-	for _, r := range replacers {
-		value = redactActivityPrefix(value, r.prefix, r.value)
-	}
+	value = activityRedactor().Text(value)
 	if max > 0 && len(value) > max {
 		value = truncateUTF8Prefix(value, max-3) + "..."
 	}
 	return value
+}
+
+// redactAndTruncate redacts only slightly more than it keeps, because results
+// can be megabytes of tool output. The margin holds a secret that starts before
+// the cut in full, so it is recognized.
+func redactAndTruncate(value string, max int) string {
+	const margin = 8192
+	value = strings.TrimSpace(value)
+	cut := len(value) > max+margin
+	if cut {
+		value = truncateUTF8Prefix(value, max+margin)
+	}
+	value = activityRedactor().Text(value)
+	if cut && len(value) <= max {
+		return value + "\n… (truncated)"
+	}
+	return truncateResult(value, max)
 }
 
 func truncateResult(value string, max int) string {
@@ -1238,36 +1250,6 @@ func truncateUTF8Prefix(value string, max int) string {
 		end--
 	}
 	return value[:end]
-}
-
-func redactActivityPrefix(value, prefix, replacement string) string {
-	offset := 0
-	lowerPrefix := strings.ToLower(prefix)
-	for offset < len(value) {
-		idx := strings.Index(strings.ToLower(value[offset:]), lowerPrefix)
-		if idx < 0 {
-			break
-		}
-		start := offset + idx
-		end := start + len(prefix)
-		if end < len(value) && (value[end] == '"' || value[end] == '\'') {
-			q := value[end]
-			end++
-			for end < len(value) && value[end] != q {
-				end++
-			}
-			if end < len(value) {
-				end++
-			}
-		} else {
-			for end < len(value) && value[end] != ' ' && value[end] != '&' && value[end] != '"' && value[end] != '\'' {
-				end++
-			}
-		}
-		value = value[:start] + replacement + value[end:]
-		offset = start + len(replacement)
-	}
-	return value
 }
 
 // gatewaySession is a long-lived connection to the OpenClaw gateway that
@@ -4326,10 +4308,70 @@ func syncOpenClawOAuthAuth() error {
 type managedModelAuthCredential struct {
 	Provider string `json:"provider"`
 	Access   string `json:"access"`
+	IDToken  string `json:"id_token"`
 	Expires  int64  `json:"expires"`
 }
 
-const managedGrokAuthSyncInterval = 5 * time.Minute
+const managedModelAuthSyncInterval = 5 * time.Minute
+
+// usesManagedModelAuth reports whether the hub refreshes this claw's login.
+func usesManagedModelAuth() bool {
+	switch strings.TrimSpace(os.Getenv("ELASTICCLAW_MODEL_AUTH_PROVIDER")) {
+	case "grok", "codex":
+		return true
+	}
+	return false
+}
+
+func applyManagedModelCredential(credential managedModelAuthCredential) error {
+	if credential.Provider != "codex" {
+		return applyManagedGrokOAuthCredential(credential)
+	}
+	if credential.Access == "" {
+		return fmt.Errorf("managed Codex credential response is incomplete")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fmt.Errorf("home dir: %w", err)
+	}
+	return writeManagedCodexCredential(home, credential)
+}
+
+// writeManagedCodexCredential updates the file that both the Codex CLI and
+// OpenClaw read. A running Codex rereads it before it tries to refresh.
+func writeManagedCodexCredential(home string, credential managedModelAuthCredential) error {
+	authPath := filepath.Join(home, ".codex", "auth.json")
+	data, err := os.ReadFile(authPath)
+	if err != nil {
+		return fmt.Errorf("read Codex auth: %w", err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(data, &document); err != nil {
+		return fmt.Errorf("parse Codex auth: %w", err)
+	}
+	tokens, _ := document["tokens"].(map[string]any)
+	if tokens == nil {
+		return fmt.Errorf("Codex auth file has no tokens")
+	}
+	if tokens["access_token"] == credential.Access && tokens["refresh_token"] == "elasticclaw-managed" {
+		return nil
+	}
+	tokens["access_token"] = credential.Access
+	tokens["refresh_token"] = "elasticclaw-managed"
+	if credential.IDToken != "" {
+		tokens["id_token"] = credential.IDToken
+	}
+	document["last_refresh"] = time.Now().UTC().Format(time.RFC3339Nano)
+	updated, err := json.MarshalIndent(document, "", "  ")
+	if err != nil {
+		return err
+	}
+	tempPath := authPath + ".tmp"
+	if err := os.WriteFile(tempPath, append(updated, '\n'), 0600); err != nil {
+		return err
+	}
+	return os.Rename(tempPath, authPath)
+}
 
 func applyManagedGrokOAuthCredential(credential managedModelAuthCredential) error {
 	if credential.Provider != "xai" || credential.Access == "" || credential.Expires <= 0 {
@@ -4645,7 +4687,8 @@ while IFS= read -r line && [ -n "$line" ]; do
       ;;
   esac
 done
-response="$(curl -sS --max-time 35 --get --data-urlencode "claw_token=$claw_token" ${repo:+--data-urlencode "repo=$repo"} __TOKEN_ENDPOINT__)"
+# The token goes to curl on stdin, so it is not on the command line or in the URL.
+response="$(printf 'header = "Authorization: Bearer %s"\n' "$claw_token" | curl -sS -K - --max-time 35 --get ${repo:+--data-urlencode "repo=$repo"} __TOKEN_ENDPOINT__)"
 token="$(printf '%s' "$response" | sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
 if [ -z "$token" ]; then
   echo "GitHub token response did not include token" >&2
@@ -5788,7 +5831,7 @@ func runHubLoop(ctx context.Context, wsURL, clawID, clawName, templateName, toke
 	}
 	var lastModelAuthSync atomic.Int64
 	if registered.ModelAuthCredential != nil {
-		if err := applyManagedGrokOAuthCredential(*registered.ModelAuthCredential); err != nil {
+		if err := applyManagedModelCredential(*registered.ModelAuthCredential); err != nil {
 			return fmt.Errorf("apply registered model credential: %w", err)
 		}
 		lastModelAuthSync.Store(time.Now().UnixNano())
@@ -5907,8 +5950,8 @@ func runHubLoop(ctx context.Context, wsURL, clawID, clawName, templateName, toke
 		conn.CloseNow()
 	}, func() {
 		lastSyncUnixNano := lastModelAuthSync.Load()
-		if strings.TrimSpace(os.Getenv("ELASTICCLAW_MODEL_AUTH_PROVIDER")) == "grok" &&
-			(lastSyncUnixNano == 0 || time.Since(time.Unix(0, lastSyncUnixNano)) >= managedGrokAuthSyncInterval) {
+		if usesManagedModelAuth() &&
+			(lastSyncUnixNano == 0 || time.Since(time.Unix(0, lastSyncUnixNano)) >= managedModelAuthSyncInterval) {
 			if err := writeHub(hubMsg{Type: "model_auth_sync"}); err == nil {
 				lastModelAuthSync.Store(time.Now().UnixNano())
 			}
@@ -6033,7 +6076,7 @@ func runHubLoop(ctx context.Context, wsURL, clawID, clawName, templateName, toke
 			var credential managedModelAuthCredential
 			if err := json.Unmarshal(msg.Payload, &credential); err != nil {
 				log.Printf("[model-auth] invalid managed credential: %v", err)
-			} else if err := applyManagedGrokOAuthCredential(credential); err != nil {
+			} else if err := applyManagedModelCredential(credential); err != nil {
 				log.Printf("[model-auth] apply managed credential: %v", err)
 			} else {
 				lastModelAuthSync.Store(time.Now().UnixNano())

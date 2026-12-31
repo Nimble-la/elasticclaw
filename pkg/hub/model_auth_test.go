@@ -78,7 +78,7 @@ func TestManagedGrokCredentialSerializesRefreshAndPersistsRotation(t *testing.T)
 	for range 2 {
 		go func() {
 			<-start
-			credential, err := s.managedGrokCredential(ctx, "claw-grok")
+			credential, err := s.managedModelCredential(ctx, "claw-grok")
 			results <- credential
 			errs <- err
 		}()
@@ -180,7 +180,7 @@ func TestManagedGrokCredentialRetainsRotationWhenConfigSaveFails(t *testing.T) {
 	s.grokTokenEndpoint = tokenServer.URL
 	ctx := context.WithValue(context.Background(), ctxTenantKey{}, "test-tenant-id")
 
-	credential, err := s.managedGrokCredential(ctx, "claw-grok")
+	credential, err := s.managedModelCredential(ctx, "claw-grok")
 	if err != nil {
 		t.Fatalf("managed credential after save failure: %v", err)
 	}
@@ -192,7 +192,7 @@ func TestManagedGrokCredentialRetainsRotationWhenConfigSaveFails(t *testing.T) {
 	if err := os.Setenv("ELASTICCLAW_HUB_CONFIG", validPath); err != nil {
 		t.Fatal(err)
 	}
-	credential, err = s.managedGrokCredential(ctx, "claw-grok")
+	credential, err = s.managedModelCredential(ctx, "claw-grok")
 	if err != nil {
 		t.Fatalf("managed credential after persistence recovery: %v", err)
 	}
@@ -430,4 +430,135 @@ func testJWT(claims map[string]any) string {
 	header, _ := json.Marshal(map[string]any{"alg": "none"})
 	payload, _ := json.Marshal(claims)
 	return base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(payload) + ".sig"
+}
+
+func testCodexJWT(t *testing.T, name string, expiresAt time.Time) string {
+	t.Helper()
+	claims, err := json.Marshal(map[string]any{"exp": expiresAt.Unix(), "name": name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "h." + base64.RawURLEncoding.EncodeToString(claims) + ".s"
+}
+
+func testCodexAuthState(t *testing.T, access, refresh string) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := writeCodexAuthFiles(root, oauthTokenResponse{AccessToken: access, RefreshToken: refresh, IDToken: "id-1"}); err != nil {
+		t.Fatal(err)
+	}
+	state, err := encodeCLIAuthBundle(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+func testCodexServer(t *testing.T, authState, endpoint string) (*Server, context.Context) {
+	t.Helper()
+	t.Setenv("ELASTICCLAW_HUB_CONFIG", filepath.Join(t.TempDir(), "hub.yaml"))
+	s, db := NewTestServerWithConfig(t, &types.HubConfig{
+		LLMKeys:           types.LLMKeysList{{Name: "codex", Provider: "codex", AuthProfile: "codex-login", Default: true}},
+		ModelAuthProfiles: []*types.ModelAuthProfileConfig{{Name: "codex-login", Provider: "codex", Mode: "device", AuthState: authState}},
+	}, "", "", "")
+	s.codexTokenEndpoint = endpoint
+	if _, err := db.Exec(`INSERT INTO claws(id,tenant_id,name,llm_key,status,created_at) VALUES('claw-codex','test-tenant-id','c','codex','connected',datetime('now'))`); err != nil {
+		t.Fatal(err)
+	}
+	return s, context.WithValue(context.Background(), ctxTenantKey{}, "test-tenant-id")
+}
+
+func TestManagedCodexCredentialRefreshesOnceAndKeepsRotation(t *testing.T) {
+	fresh := testCodexJWT(t, "new", time.Now().Add(24*time.Hour))
+	var refreshes []string
+	var disconnect context.CancelFunc
+	tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		disconnect() // the claw goes away during the refresh
+		var body map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["grant_type"] != "refresh_token" || body["client_id"] != codexAuthClientID {
+			t.Errorf("refresh body = %v, %v", body, err)
+		}
+		refreshes = append(refreshes, body["refresh_token"])
+		_ = json.NewEncoder(w).Encode(map[string]string{"access_token": fresh, "refresh_token": "refresh-2", "id_token": "id-2"})
+	}))
+	defer tokenServer.Close()
+	s, ctx := testCodexServer(t, testCodexAuthState(t, testCodexJWT(t, "old", time.Now().Add(time.Minute)), "refresh-1"), tokenServer.URL)
+
+	firstCtx, cancel := context.WithCancel(ctx)
+	disconnect = cancel
+	for i, callCtx := range []context.Context{firstCtx, ctx} {
+		credential, err := s.managedModelCredential(callCtx, "claw-codex")
+		if err != nil {
+			t.Fatalf("call %d: %v", i, err)
+		}
+		if credential.Provider != "codex" || credential.Access != fresh || credential.IDToken != "id-2" || credential.Expires <= time.Now().UnixMilli() {
+			t.Fatalf("call %d: credential = %+v", i, credential)
+		}
+	}
+	if len(refreshes) != 1 || refreshes[0] != "refresh-1" {
+		t.Fatalf("refreshes = %v, want one with refresh-1", refreshes)
+	}
+	_, _, document, err := decodeModelAuthFile(s.hubCfg.ModelAuthProfiles[0].AuthState, ".codex/auth.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := stringFromMap(document["tokens"].(map[string]any), "refresh_token"); got != "refresh-2" {
+		t.Fatalf("stored refresh token = %q", got)
+	}
+}
+
+func TestManagedCodexCredentialWhenRefreshFails(t *testing.T) {
+	tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "down", http.StatusServiceUnavailable)
+	}))
+	defer tokenServer.Close()
+	for name, tc := range map[string]struct {
+		expires time.Duration
+		wantErr bool
+	}{"still valid": {time.Minute, false}, "expired": {-time.Minute, true}} {
+		t.Run(name, func(t *testing.T) {
+			access := testCodexJWT(t, "old", time.Now().Add(tc.expires))
+			s, ctx := testCodexServer(t, testCodexAuthState(t, access, "refresh-1"), tokenServer.URL)
+			credential, err := s.managedModelCredential(ctx, "claw-codex")
+			if (err != nil) != tc.wantErr || (err == nil && credential.Access != access) {
+				t.Fatalf("credential = %+v, err = %v", credential, err)
+			}
+		})
+	}
+}
+
+func TestModelAuthEnvHasNoRefreshToken(t *testing.T) {
+	for provider, state := range map[string]string{
+		"codex": testCodexAuthState(t, "access-1", "refresh-secret"),
+		"grok":  testGrokAuthState(t, "access-1", "refresh-secret", time.Now()),
+	} {
+		cfg := &types.HubConfig{
+			LLMKeys:           types.LLMKeysList{{Name: "k", Provider: provider, AuthProfile: "p", Default: true}},
+			ModelAuthProfiles: []*types.ModelAuthProfileConfig{{Name: "p", Provider: provider, AuthState: state}},
+		}
+		_, value, _ := strings.Cut(buildModelAuthEnv(cfg, "k"), "ELASTICCLAW_MODEL_AUTH_STATE=")
+		bundle, err := decodeModelAuthBundle(strings.Trim(strings.TrimSpace(value), `"`))
+		if err != nil || len(bundle.Files) != 1 {
+			t.Fatalf("%s: bundle = %v, err = %v", provider, bundle, err)
+		}
+		for name, encoded := range bundle.Files {
+			data, _ := base64.StdEncoding.DecodeString(encoded)
+			if text := string(data); strings.Contains(text, "refresh-secret") || !strings.Contains(text, managedRefreshToken) || !strings.Contains(text, "access-1") {
+				t.Errorf("%s: %s = %s", provider, name, text)
+			}
+		}
+		if cfg.ModelAuthProfiles[0].AuthState != state {
+			t.Errorf("%s: stored login was modified", provider)
+		}
+	}
+}
+
+func TestModelAuthEnvOmitsUnreadableLogin(t *testing.T) {
+	cfg := &types.HubConfig{
+		LLMKeys:           types.LLMKeysList{{Name: "k", Provider: "codex", AuthProfile: "p", Default: true}},
+		ModelAuthProfiles: []*types.ModelAuthProfileConfig{{Name: "p", Provider: "codex", AuthState: "not-a-bundle"}},
+	}
+	if got := buildModelAuthEnv(cfg, "k"); got != "" {
+		t.Fatalf("env = %q", got)
+	}
 }

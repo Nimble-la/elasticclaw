@@ -512,11 +512,35 @@ type S3ArtifactStorageConfig struct {
 	PathStyle       bool   `yaml:"path_style,omitempty" json:"pathStyle,omitempty"`
 }
 
-// SecurityConfig controls supply-chain enforcement.
+// Values of SecurityConfig.ClawTokenMode.
+const (
+	ClawTokenModeShared   = "shared"
+	ClawTokenModePerClaw  = "per_claw"
+	ClawTokenModeRequired = "required"
+)
+
+// SecurityConfig controls optional checks, all off by default.
 type SecurityConfig struct {
 	// StrictSupplyChain is off by default. When off, supply-chain checks that
 	// cannot be satisfied log a warning and continue; when on, they fail closed.
 	StrictSupplyChain bool `yaml:"strict_supply_chain"`
+	// ClawTokenMode is the rollout stage of per-claw tokens. "shared" (default)
+	// gives every claw the hub's claw_token; "per_claw" gives new and restored
+	// claws their own token and still accepts the shared one; "required" also
+	// rejects the shared token, which cuts off claws created before "per_claw".
+	ClawTokenMode string `yaml:"claw_token_mode,omitempty"`
+	// RequireWebhookSecrets is off by default. When off, webhooks with no secret
+	// configured log a warning and are accepted; when on, they are rejected.
+	RequireWebhookSecrets bool `yaml:"require_webhook_secrets"`
+	// RequireOAuthAllowlist is off by default. When off, GitHub OAuth without
+	// allowed users, orgs or teams admits any GitHub user; when on, it admits none.
+	RequireOAuthAllowlist bool `yaml:"require_oauth_allowlist"`
+	// TrustedGitHubAuthorsOnly ignores comments, reviews and pull requests from
+	// people who cannot write to the repository.
+	TrustedGitHubAuthorsOnly bool `yaml:"trusted_github_authors_only,omitempty"`
+	// LimitGitHubTokens gives workspaces with repository patterns the default and
+	// declared permissions, not everything the GitHub App was granted.
+	LimitGitHubTokens bool `yaml:"limit_github_tokens,omitempty"`
 }
 
 type HubConfig struct {
@@ -826,7 +850,10 @@ type LivenessConfig struct {
 	ProvisioningMaxAge        string `yaml:"provisioning_max_age,omitempty" json:"provisioningMaxAge,omitempty"`
 	ClaimTTL                  string `yaml:"claim_ttl,omitempty" json:"claimTtl,omitempty"`
 	ReaperInterval            string `yaml:"reaper_interval,omitempty" json:"reaperInterval,omitempty"`
-	GatewayUnhealthyChecks    *int   `yaml:"gateway_unhealthy_checks,omitempty" json:"gatewayUnhealthyChecks,omitempty"`
+	// DeleteOrphanSandboxes deletes Daytona and Docker sandboxes this hub created
+	// that no claw has referred to for an hour. When off, they are only logged.
+	DeleteOrphanSandboxes  bool `yaml:"delete_orphan_sandboxes,omitempty" json:"deleteOrphanSandboxes,omitempty"`
+	GatewayUnhealthyChecks *int `yaml:"gateway_unhealthy_checks,omitempty" json:"gatewayUnhealthyChecks,omitempty"`
 	// GatewayUnhealthyReconnectGrace is how long after a bridge registers its
 	// unhealthy heartbeats are ignored, so a gateway that is merely still
 	// starting does not spend the claw's escalation budget.

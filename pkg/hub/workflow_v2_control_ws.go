@@ -43,11 +43,13 @@ func (w *workflowV2ControlWriter) write(ctx context.Context, frame typesv2.Contr
 // authenticated and bound to one durable run attempt.
 func (s *Server) handleWorkflowV2ControlWS(w http.ResponseWriter, r *http.Request) {
 	headerToken := strings.TrimSpace(r.Header.Get(clawControlTokenHeader))
-	tenantID, err := s.tenantByClawToken(headerToken)
+	identity, err := s.resolveClawToken(headerToken)
 	if headerToken == "" || err != nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+
+	tenantID := identity.tenantID
 
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
@@ -67,7 +69,7 @@ func (s *Server) handleWorkflowV2ControlWS(w http.ResponseWriter, r *http.Reques
 	}
 	registration := *first.Registration
 	if err := typesv2.ValidateControlRegistration(registration); err != nil ||
-		!hmac.Equal([]byte(headerToken), []byte(strings.TrimSpace(registration.Token))) {
+		!hmac.Equal([]byte(headerToken), []byte(strings.TrimSpace(registration.Token))) || !identity.allows(registration.ClawID) {
 		_ = conn.Close(websocket.StatusPolicyViolation, "invalid control registration")
 		return
 	}

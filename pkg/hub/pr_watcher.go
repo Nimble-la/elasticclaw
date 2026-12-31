@@ -954,14 +954,16 @@ func (s *Server) pollAllPRs() {
 			log.Printf("[pr-watcher] error fetching comments for %s: %v", r.pr.prURL, err)
 			continue
 		}
+		// Watermarks still advance past comments from authors who are not trusted.
+		trustedComments := trustedGitHubItems(s, r.pr.repo, commentsData)
 		// Always check bugbot and greptile comments
-		s.checkBugbotComments(r.pr, commentsData)
-		s.checkGreptileComments(r.pr, commentsData)
+		s.checkBugbotComments(r.pr, trustedComments)
+		s.checkGreptileComments(r.pr, trustedComments)
 		log.Printf("[pr-watcher] checking %d comment(s) for claw %s (watermark=%d, forward=%v)", len(commentsData), r.pr.clawID[:8], r.pr.lastCommentID, isPipelineDriven)
 		if !isPipelineDriven && hasNewComments(commentsData, r.pr.lastCommentID) {
 			log.Printf("[pr-watcher] claw=%s pr #%d has new comment(s) above watermark but forward=false (no pipeline context) — not delivering", r.pr.clawID[:8], r.pr.prNumber)
 		}
-		s.checkPRComments(r.pr, commentsData, prCommentOptions{
+		s.checkPRComments(r.pr, trustedComments, prCommentOptions{
 			skipBugbot:   true,
 			skipGreptile: true,
 			forward:      isPipelineDriven,
@@ -974,7 +976,7 @@ func (s *Server) pollAllPRs() {
 		if err != nil {
 			log.Printf("[pr-watcher] error fetching review comments for %s: %v", r.pr.prURL, err)
 		} else {
-			s.checkGreptileReviewComments(r.pr, reviewCommentsData)
+			s.checkGreptileReviewComments(r.pr, trustedGitHubItems(s, r.pr.repo, reviewCommentsData))
 			s.updateReviewCommentWatermark(r.pr, reviewCommentsData)
 		}
 
@@ -982,7 +984,7 @@ func (s *Server) pollAllPRs() {
 		if err != nil {
 			log.Printf("[pr-watcher] error fetching reviews for %s: %v", r.pr.prURL, err)
 		} else {
-			s.checkPRReviews(r.pr, reviewsData)
+			s.checkPRReviews(r.pr, trustedGitHubItems(s, r.pr.repo, reviewsData))
 			s.updatePRReviewWatermark(r.pr, reviewsData)
 		}
 
@@ -1479,8 +1481,8 @@ func (s *Server) checkPRComments(pr clawPR, commentsData []interface{}, opts prC
 			"comment_id": id,
 		})
 		if opts.forward {
-			newComments = append(newComments, fmt.Sprintf("**@%s** commented on PR #%d:\n> %s\n[View](%s)",
-				login, pr.prNumber, strings.TrimSpace(body), htmlURL))
+			newComments = append(newComments, fmt.Sprintf("**@%s** commented on PR #%d:\n%s\n[View](%s)",
+				login, pr.prNumber, quoteMarkdown(body), htmlURL))
 		}
 	}
 
@@ -1508,8 +1510,8 @@ func (s *Server) checkBugbotComments(pr clawPR, commentsData []interface{}) {
 		body, _ := comment["body"].(string)
 		htmlURL, _ := comment["html_url"].(string)
 		if isBugbotComment(login, body) {
-			newComments = append(newComments, fmt.Sprintf("> %s\n\n[View comment](%s)",
-				strings.TrimSpace(body), htmlURL))
+			newComments = append(newComments, fmt.Sprintf("%s\n\n[View comment](%s)",
+				quoteMarkdown(body), htmlURL))
 		}
 	}
 
@@ -1539,8 +1541,8 @@ func (s *Server) checkGreptileComments(pr clawPR, commentsData []interface{}) {
 		body, _ := comment["body"].(string)
 		htmlURL, _ := comment["html_url"].(string)
 		if isGreptileComment(login, body) {
-			newComments = append(newComments, fmt.Sprintf("> %s\n\n[View comment](%s)",
-				strings.TrimSpace(body), htmlURL))
+			newComments = append(newComments, fmt.Sprintf("%s\n\n[View comment](%s)",
+				quoteMarkdown(body), htmlURL))
 		}
 	}
 
@@ -1667,7 +1669,7 @@ func (s *Server) checkGreptileReviewComments(pr clawPR, reviewCommentsData []int
 				}
 				loc += "`"
 			}
-			entry := fmt.Sprintf("> %s", strings.TrimSpace(body))
+			entry := quoteMarkdown(body)
 			if loc != "" {
 				entry += fmt.Sprintf("\n\n[View comment on %s](%s)", loc, htmlURL)
 			} else {
@@ -1887,7 +1889,7 @@ func formatHumanReviewCommentMessage(login string, prNumber int, body, htmlURL, 
 		}
 		location += "`"
 	}
-	msg := fmt.Sprintf("**@%s** left an inline review comment on PR #%d%s:\n> %s", login, prNumber, location, strings.TrimSpace(body))
+	msg := fmt.Sprintf("**@%s** left an inline review comment on PR #%d%s:\n%s", login, prNumber, location, quoteMarkdown(body))
 	if htmlURL != "" {
 		msg += fmt.Sprintf("\n[View](%s)", htmlURL)
 	}
@@ -1898,7 +1900,7 @@ func formatHumanRequestedChangesMessage(login string, prNumber int, body, htmlUR
 	body = strings.TrimSpace(body)
 	msg := fmt.Sprintf("**@%s** requested changes on PR #%d:", login, prNumber)
 	if body != "" {
-		msg += fmt.Sprintf("\n> %s", body)
+		msg += "\n" + quoteMarkdown(body)
 	}
 	if htmlURL != "" {
 		msg += fmt.Sprintf("\n[View review](%s)", htmlURL)

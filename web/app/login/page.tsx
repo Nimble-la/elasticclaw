@@ -131,7 +131,7 @@ function LoginForm() {
         router.push(next)
         router.refresh()
       } else {
-        setError("Invalid password")
+        setError(res.status === 401 ? "Invalid password" : (await res.text()).trim() || "Something went wrong")
       }
     } catch {
       setError("Something went wrong")

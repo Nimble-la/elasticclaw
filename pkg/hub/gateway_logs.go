@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/elasticclaw/elasticclaw/pkg/provider/daytona"
+	"github.com/elasticclaw/elasticclaw/pkg/redact"
 	"github.com/elasticclaw/elasticclaw/pkg/types"
 )
 
@@ -47,14 +48,44 @@ func (s *Server) captureGatewayLog(clawID, provider, providerID string) {
 
 	executor, err := newDaytonaProvider(cfg)
 	if err == nil {
-		err = captureGatewayLogWithExecutor(context.Background(), executor, clawID, providerID, hubDataDir())
+		err = captureGatewayLogWithExecutor(context.Background(), executor, clawID, providerID, hubDataDir(), s.clawLogRedactor(clawID))
 	}
 	if err != nil {
 		log.Printf("[gateway-log] capture failed for %s: %v", shortID(clawID), err)
 	}
 }
 
-func captureGatewayLogWithExecutor(ctx context.Context, executor gatewayLogExecutor, clawID, providerID, dataDir string) error {
+// clawLogRedactor removes the credentials a claw may have been given, by value,
+// on top of the known credential formats.
+func (s *Server) clawLogRedactor(clawID string) redact.Redactor {
+	s.mu.RLock()
+	values := []string{s.hubCfg.Token, s.hubCfg.ClawToken}
+	for _, value := range s.hubCfg.Secrets {
+		values = append(values, value)
+	}
+	for _, key := range s.hubCfg.LLMKeys {
+		values = append(values, key.APIKey)
+	}
+	s.mu.RUnlock()
+
+	var template, tagsJSON string
+	if err := s.db.QueryRow(`SELECT COALESCE(template,''), COALESCE(tags,'[]') FROM claws WHERE id=?`, clawID).Scan(&template, &tagsJSON); err != nil {
+		log.Printf("[gateway-log] workspace of %s unknown, redacting without its secrets: %v", shortID(clawID), err)
+		return redact.New(values...)
+	}
+	if workspace := clawWorkspaceName(template, tagsJSON); workspace != "" {
+		secrets, err := loadWorkspaceSecrets(workspace)
+		if err != nil {
+			log.Printf("[gateway-log] secrets of workspace %q not loaded for redaction: %v", workspace, err)
+		}
+		for _, value := range secrets {
+			values = append(values, value)
+		}
+	}
+	return redact.New(values...)
+}
+
+func captureGatewayLogWithExecutor(ctx context.Context, executor gatewayLogExecutor, clawID, providerID, dataDir string, redactor redact.Redactor) error {
 	var firstErr error
 	keepErr := func(err error) {
 		if firstErr == nil {
@@ -94,7 +125,7 @@ func captureGatewayLogWithExecutor(ctx context.Context, executor gatewayLogExecu
 		if result == nil || result.ExitCode != 0 || len(result.Stdout) == 0 {
 			continue
 		}
-		if err := writeGatewayLogCapture(dataDir, clawID, capture.name, []byte(result.Stdout)); err != nil {
+		if err := writeGatewayLogCapture(dataDir, clawID, capture.name, []byte(redactor.Text(result.Stdout))); err != nil {
 			keepErr(err)
 		}
 	}

@@ -114,15 +114,8 @@ func syncVolume(ctx context.Context, req types.VolumeSyncPayload) error {
 }
 
 func validateVolumeMount(mount string) error {
-	mount = strings.TrimSpace(mount)
-	if mount == "" || !filepath.IsAbs(mount) {
-		return fmt.Errorf("volume mount must be absolute")
-	}
-	clean := filepath.Clean(mount)
-	if clean == "/" ||
-		strings.HasPrefix(clean, "/home/daytona/.openclaw/workspace") ||
-		strings.HasPrefix(clean, "/workspace") {
-		return fmt.Errorf("volume mount must be outside the repository workspace")
+	if err := types.ValidateVolumeMount(mount); err != nil {
+		return fmt.Errorf("volume mount %w", err)
 	}
 	return nil
 }

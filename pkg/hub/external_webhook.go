@@ -184,7 +184,7 @@ func (s *Server) validateExternalSignatureForFactory(factory *types.FactoryConfi
 		secret = secrets[factory.WebhookSecretRef]
 	}
 	if secret == "" {
-		return sig == ""
+		return sig == "" && s.allowUnsignedWebhook("external", fmt.Sprintf("factory %q", factory.Name))
 	}
 	if sig == "" {
 		return false

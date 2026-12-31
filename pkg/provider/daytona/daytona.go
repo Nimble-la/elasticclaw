@@ -107,6 +107,7 @@ func (p *Provider) Create(ctx context.Context, req types.CreateRequest) (*types.
 		SandboxBaseParams: daytonatypes.SandboxBaseParams{
 			Name:    req.Name,
 			EnvVars: req.Env,
+			Labels:  req.Labels,
 		},
 		Snapshot: req.FromImage, // snapshot name — empty string uses Daytona default
 	}
@@ -394,10 +395,25 @@ func (p *Provider) Destroy(ctx context.Context, instanceID string, keepState boo
 
 // List returns all sandboxes
 func (p *Provider) List(ctx context.Context) ([]*types.Instance, error) {
+	return p.list(ctx, nil)
+}
+
+// ListLabeled returns the sandboxes that have every given label.
+func (p *Provider) ListLabeled(ctx context.Context, labels map[string]string) ([]*types.Instance, error) {
+	if len(labels) == 0 {
+		return nil, errors.New("no labels given")
+	}
+	return p.list(ctx, &daytona.ListSandboxesQuery{Labels: labels})
+}
+
+func (p *Provider) list(ctx context.Context, query *daytona.ListSandboxesQuery) ([]*types.Instance, error) {
 	var instances []*types.Instance
-	iterator := p.client.List(ctx, nil)
+	iterator := p.client.List(ctx, query)
 	for iterator.Next() {
 		sandbox := iterator.Value()
+		if query != nil && !hasLabels(sandbox.Labels, query.Labels) {
+			continue // never trust the server-side filter alone
+		}
 		instances = append(instances, &types.Instance{
 			Name:     sandbox.Name,
 			ID:       sandbox.ID,
@@ -410,6 +426,15 @@ func (p *Provider) List(ctx context.Context) ([]*types.Instance, error) {
 	}
 
 	return instances, nil
+}
+
+func hasLabels(have, want map[string]string) bool {
+	for key, value := range want {
+		if have[key] != value {
+			return false
+		}
+	}
+	return true
 }
 
 // ConfigureOpenClaw configures OpenClaw with necessary API keys and settings

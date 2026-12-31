@@ -643,14 +643,11 @@ func (s *Server) dispatchCheckpoint(ctx context.Context, cc *clawConn, clawID, c
 	s.checkpointWaiters[checkpointID] = ch
 	s.checkpointMu.Unlock()
 
-	s.mu.RLock()
-	clawToken := s.hubCfg.ClawToken
-	s.mu.RUnlock()
 	payload := types.CheckpointCreatePayload{
 		CheckpointID: checkpointID,
 		Reason:       reason,
 		HubURL:       s.clawHubURL(),
-		ClawToken:    clawToken,
+		ClawToken:    s.clawTokenFor(clawID),
 	}
 	if err := wsjson.Write(ctx, cc.conn, types.WSMessage{Type: "checkpoint_create", Payload: payload}); err != nil {
 		s.finishCheckpointRequest(clawID, checkpointID)
@@ -843,7 +840,7 @@ func (s *Server) handleCheckpointBlobUpload(w http.ResponseWriter, r *http.Reque
 	if token == "" {
 		token = r.URL.Query().Get("claw_token")
 	}
-	if _, err := s.tenantByClawToken(token); err != nil {
+	if _, err := s.resolveClawToken(token); err != nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -898,7 +895,7 @@ func (s *Server) authenticateCheckpointClaw(w http.ResponseWriter, r *http.Reque
 	if token == "" {
 		token = r.URL.Query().Get("claw_token")
 	}
-	resolvedTenant, err := s.tenantByClawToken(token)
+	identity, err := s.resolveClawToken(token)
 	if err != nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return "", "", false
@@ -912,7 +909,7 @@ func (s *Server) authenticateCheckpointClaw(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return "", "", false
 	}
-	if tenantID != resolvedTenant {
+	if tenantID != identity.tenantID || !identity.allows(clawID) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return "", "", false
 	}
@@ -1197,9 +1194,10 @@ func (s *Server) restoreCheckpointFiles(checkpointID string) ([]types.Checkpoint
 	}
 	// Checkpoints taken by older bridges still carry the OpenClaw agent
 	// database's -wal and -shm files; restoring them corrupts the live one.
+	// They also carry the old sandbox's OpenClaw config and device identity.
 	kept := files[:0]
 	for _, f := range files {
-		if !types.IsOpenClawAgentDBFile(f.Path) {
+		if !types.IsOpenClawAgentDBFile(f.Path) && !types.IsSandboxOwnedOpenClawFile(f.Path) {
 			kept = append(kept, f)
 		}
 	}
@@ -1417,9 +1415,9 @@ func (s *Server) restoreCheckpointToSSH(clawID, user, host string) (string, erro
 // then reapply through run when restore applied a checkpoint. The decision
 // follows restore's outcome rather than a check made before it, so a
 // checkpoint claimed while provisioning is still re-applied. The overlay
-// rewrites ~/.openclaw/openclaw.json and the legacy auth profiles after
-// bootstrap registered the providers, so a checkpoint older than a
-// multi-provider claw's registration would drop its extras. reapply is
+// can rewrite the legacy auth profiles after bootstrap registered the providers,
+// so a checkpoint older than a multi-provider claw's registration would drop
+// its extras. reapply is
 // openClawLLMBootstrap.RestoreReapply: "" for single-provider claws, which
 // keeps their provisioning unchanged. A failing reapply only logs, as a
 // failing extra never aborts bootstrap.

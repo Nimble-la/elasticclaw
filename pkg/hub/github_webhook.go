@@ -39,8 +39,10 @@ type githubPRPayload struct {
 		Draft     bool   `json:"draft"`
 		User      struct {
 			Login string `json:"login"`
+			Type  string `json:"type"`
 		} `json:"user"`
-		Head struct {
+		AuthorAssociation string `json:"author_association"`
+		Head              struct {
 			Ref string `json:"ref"`
 			SHA string `json:"sha"`
 		} `json:"head"`
@@ -111,7 +113,11 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 		log.Printf("[github-webhook] pull_request_review_comment action=%q repo=%q pr=#%d author=%q",
 			payload.Action, payload.Repository.FullName, payload.PullRequest.Number, payload.Comment.User.Login)
-		s.safeGo("github PR review comment webhook", func() { s.processGitHubPRReviewCommentEvent(payload) })
+		s.safeGo("github PR review comment webhook", func() {
+			if s.trustsGitHubAuthor(payload.Repository.FullName, payload.Comment.User.Login, payload.Comment.User.Type, payload.Comment.AuthorAssociation) {
+				s.processGitHubPRReviewCommentEvent(payload)
+			}
+		})
 	case "pull_request_review":
 		var payload githubPRReviewPayload
 		if err := json.Unmarshal(body, &payload); err != nil {
@@ -121,7 +127,11 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 		log.Printf("[github-webhook] pull_request_review action=%q state=%q repo=%q pr=#%d author=%q",
 			payload.Action, payload.Review.State, payload.Repository.FullName, payload.PullRequest.Number, payload.Review.User.Login)
-		s.safeGo("github PR review webhook", func() { s.processGitHubPRReviewEvent(payload) })
+		s.safeGo("github PR review webhook", func() {
+			if s.trustsGitHubAuthor(payload.Repository.FullName, payload.Review.User.Login, payload.Review.User.Type, payload.Review.AuthorAssociation) {
+				s.processGitHubPRReviewEvent(payload)
+			}
+		})
 	case "issue_comment":
 		var payload githubIssueCommentPayload
 		if err := json.Unmarshal(body, &payload); err != nil {
@@ -132,12 +142,20 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 			// Comment on a pull request
 			log.Printf("[github-webhook] issue_comment action=%q repo=%q pr=#%d author=%q",
 				payload.Action, payload.Repository.FullName, payload.Issue.Number, payload.Comment.User.Login)
-			s.safeGo("github issue comment webhook", func() { s.processGitHubIssueCommentEvent(payload) })
+			s.safeGo("github issue comment webhook", func() {
+				if s.trustsGitHubAuthor(payload.Repository.FullName, payload.Comment.User.Login, payload.Comment.User.Type, payload.Comment.AuthorAssociation) {
+					s.processGitHubIssueCommentEvent(payload)
+				}
+			})
 		} else {
 			// Comment on a plain issue (not PR)
 			log.Printf("[github-webhook] issue_comment action=%q repo=%q issue=#%d author=%q",
 				payload.Action, payload.Repository.FullName, payload.Issue.Number, payload.Comment.User.Login)
-			s.safeGo("github issue comment webhook", func() { s.processGitHubIssueComment(payload) })
+			s.safeGo("github issue comment webhook", func() {
+				if s.trustsGitHubAuthor(payload.Repository.FullName, payload.Comment.User.Login, payload.Comment.User.Type, payload.Comment.AuthorAssociation) {
+					s.processGitHubIssueComment(payload)
+				}
+			})
 		}
 	case "status":
 		// Requires the GitHub App to subscribe to the status event (commit
@@ -361,6 +379,11 @@ func (s *Server) processGitHubPREvent(payload githubPRPayload) {
 			}
 		}
 
+		if pr := payload.PullRequest; !s.trustsGitHubAuthor(repoFullName, pr.User.Login, pr.User.Type, pr.AuthorAssociation) {
+			log.Printf("[github-webhook] factory %q: skipped (PR author %q is not trusted)", factory.Name, pr.User.Login)
+			continue
+		}
+
 		// No existing claw — create one (regardless of action, first event wins)
 		log.Printf("[factory:%s] github PR #%d in %s (action=%s) — creating claw", factory.Name, payload.Number, repoFullName, payload.Action)
 		if err := s.createClawForGitHubPR(factory, payload, "github-pr webhook"); err != nil {
@@ -420,14 +443,15 @@ func (s *Server) findOpenTaskRunPR(repo string, prNumber int) (runID string, ok 
 type githubPRReviewCommentPayload struct {
 	Action  string `json:"action"` // "created", "edited", "deleted"
 	Comment struct {
-		ID        int64  `json:"id"`
-		Body      string `json:"body"`
-		HTMLURL   string `json:"html_url"`
-		Path      string `json:"path"`
-		Line      int    `json:"line"`
-		CommitID  string `json:"commit_id"`
-		UpdatedAt string `json:"updated_at"`
-		User      struct {
+		ID                int64  `json:"id"`
+		Body              string `json:"body"`
+		HTMLURL           string `json:"html_url"`
+		Path              string `json:"path"`
+		Line              int    `json:"line"`
+		CommitID          string `json:"commit_id"`
+		UpdatedAt         string `json:"updated_at"`
+		AuthorAssociation string `json:"author_association"`
+		User              struct {
 			Login string `json:"login"`
 			Type  string `json:"type"`
 		} `json:"user"`
@@ -445,13 +469,14 @@ type githubPRReviewCommentPayload struct {
 type githubPRReviewPayload struct {
 	Action string `json:"action"` // "submitted", "edited", "dismissed"
 	Review struct {
-		ID          int64  `json:"id"`
-		State       string `json:"state"` // "changes_requested", "approved", "commented"
-		Body        string `json:"body"`
-		HTMLURL     string `json:"html_url"`
-		CommitID    string `json:"commit_id"`
-		SubmittedAt string `json:"submitted_at"`
-		User        struct {
+		ID                int64  `json:"id"`
+		State             string `json:"state"` // "changes_requested", "approved", "commented"
+		Body              string `json:"body"`
+		HTMLURL           string `json:"html_url"`
+		CommitID          string `json:"commit_id"`
+		SubmittedAt       string `json:"submitted_at"`
+		AuthorAssociation string `json:"author_association"`
+		User              struct {
 			Login string `json:"login"`
 			Type  string `json:"type"`
 		} `json:"user"`
@@ -643,11 +668,12 @@ type githubIssueCommentPayload struct {
 		} `json:"pull_request"`
 	} `json:"issue"`
 	Comment struct {
-		ID        int64  `json:"id"`
-		Body      string `json:"body"`
-		HTMLURL   string `json:"html_url"`
-		UpdatedAt string `json:"updated_at"`
-		User      struct {
+		ID                int64  `json:"id"`
+		Body              string `json:"body"`
+		HTMLURL           string `json:"html_url"`
+		UpdatedAt         string `json:"updated_at"`
+		AuthorAssociation string `json:"author_association"`
+		User              struct {
 			Login string `json:"login"`
 			Type  string `json:"type"`
 		} `json:"user"`
@@ -673,9 +699,9 @@ func (s *Server) processGitHubIssueComment(payload githubIssueCommentPayload) {
 	}
 
 	issueURL := payload.Issue.HTMLURL
-	commentMsg := fmt.Sprintf("**@%s** commented on issue #%d:\n> %s\n[View](%s)",
+	commentMsg := fmt.Sprintf("**@%s** commented on issue #%d:\n%s\n[View](%s)",
 		payload.Comment.User.Login, payload.Issue.Number,
-		strings.TrimSpace(payload.Comment.Body), payload.Comment.HTMLURL)
+		quoteMarkdown(payload.Comment.Body), payload.Comment.HTMLURL)
 
 	existingClawID := s.findClawForGitHubIssue(issueURL)
 	if existingClawID != "" {
@@ -706,9 +732,9 @@ func (s *Server) processGitHubIssueCommentEvent(payload githubIssueCommentPayloa
 	prNumber := payload.Issue.Number
 
 	prURL := payload.Issue.PullRequest.HTMLURL
-	commentMsg := fmt.Sprintf("**@%s** commented on PR #%d:\n> %s\n[View](%s)",
+	commentMsg := fmt.Sprintf("**@%s** commented on PR #%d:\n%s\n[View](%s)",
 		payload.Comment.User.Login, prNumber,
-		strings.TrimSpace(payload.Comment.Body), payload.Comment.HTMLURL)
+		quoteMarkdown(payload.Comment.Body), payload.Comment.HTMLURL)
 
 	// Check if a claw already exists for this PR
 	existingClawID := s.findClawForGitHubPR(prURL)
@@ -753,8 +779,10 @@ func (s *Server) processGitHubIssueCommentEvent(payload githubIssueCommentPayloa
 		prPayload.Repository.FullName = repoFullName
 		prPayload.PullRequest.HTMLURL, _ = data["html_url"].(string)
 		prPayload.PullRequest.Title, _ = data["title"].(string)
+		prPayload.PullRequest.AuthorAssociation, _ = data["author_association"].(string)
 		if user, ok := data["user"].(map[string]interface{}); ok {
 			prPayload.PullRequest.User.Login, _ = user["login"].(string)
+			prPayload.PullRequest.User.Type, _ = user["type"].(string)
 		}
 		if head, ok := data["head"].(map[string]interface{}); ok {
 			prPayload.PullRequest.Head.Ref, _ = head["ref"].(string)
@@ -764,6 +792,10 @@ func (s *Server) processGitHubIssueCommentEvent(payload githubIssueCommentPayloa
 			prPayload.PullRequest.Base.Ref, _ = base["ref"].(string)
 		}
 		if prPayload.PullRequest.HTMLURL == "" {
+			continue
+		}
+		if pr := prPayload.PullRequest; !s.trustsGitHubAuthor(repoFullName, pr.User.Login, pr.User.Type, pr.AuthorAssociation) {
+			log.Printf("[github-webhook] factory %q: issue_comment skipped (PR author %q is not trusted)", factory.Name, pr.User.Login)
 			continue
 		}
 		// Apply filters on the PR itself (not the commenter)

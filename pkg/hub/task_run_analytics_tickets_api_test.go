@@ -126,7 +126,7 @@ func TestTaskRunAnalyticsTicketRejectsEmptyIssueIDKey(t *testing.T) {
 
 func TestTaskRunAnalyticsTicketCursorKeyReplacesShortStoredValue(t *testing.T) {
 	s, db := newTaskRunAnalyticsAPITestServer(t)
-	if _, err := db.Exec(`CREATE TABLE hub_settings (key TEXT PRIMARY KEY, value BLOB NOT NULL)`); err != nil {
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS hub_settings (key TEXT PRIMARY KEY, value BLOB NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO hub_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, "task_run_analytics_ticket_cursor_key", []byte("short")); err != nil {

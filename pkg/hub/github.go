@@ -406,7 +406,7 @@ func (p *GitHubTokenProvider) InstallationToken(ctx context.Context, installatio
 		body := map[string]interface{}{
 			"permissions": perms,
 		}
-		if len(repos) <= maxScopedInstallationRepos {
+		if len(repos) <= maxScopedInstallationRepos && !hasRepositoryPattern(repos) {
 			repoNames := make([]string, 0, len(repos))
 			for _, r := range repos {
 				parts := strings.SplitN(r.Repo, "/", 2)
@@ -418,7 +418,7 @@ func (p *GitHubTokenProvider) InstallationToken(ctx context.Context, installatio
 			}
 			body["repositories"] = repoNames
 		}
-		// else: omit repositories — required for 50+ allowlists; git path uses ?repo=
+		// else: omit repositories — required for 50+ allowlists and patterns; git path uses ?repo=
 		b, _ := json.Marshal(body)
 		bodyStr = string(b)
 	}
