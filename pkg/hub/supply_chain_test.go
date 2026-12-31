@@ -3,7 +3,10 @@ package hub
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -112,6 +115,73 @@ func TestBridgeChecksumCache(t *testing.T) {
 		if _, err := s.bridgeSHA256(context.Background(), githubReleasesBase()+"/v1/claw-bridge-linux-amd64"); err == nil || !strings.Contains(err.Error(), "not signature-verified") {
 			t.Fatalf("strict mode accepted unsigned checksums: %v", err)
 		}
+	}
+}
+
+// minisignRelease signs checksums for tag and returns the public key and signature.
+func minisignRelease(t *testing.T, checksums, tag string) (key, signature string) {
+	t.Helper()
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encode := base64.StdEncoding.EncodeToString
+	sig := ed25519.Sign(private, []byte(checksums))
+	comment := "elasticclaw " + tag
+	global := ed25519.Sign(private, append(append([]byte(nil), sig...), comment...))
+	packet := func(b []byte) string { return encode(append([]byte("Edtest-key"), b...)) }
+	return packet(public), fmt.Sprintf("untrusted comment: test\n%s\ntrusted comment: %s\n%s\n", packet(sig), comment, encode(global))
+}
+
+func TestReleaseBridgeRequiresSignature(t *testing.T) {
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte("bridge")))
+	checksums := digest + "  claw-bridge-linux-amd64\n"
+	key, signature := minisignRelease(t, checksums, "v1")
+	_, otherKey := minisignRelease(t, checksums, "v1")
+
+	previousClient, previousKey := http.DefaultClient, install.ReleaseMinisignPublicKey
+	t.Cleanup(func() { http.DefaultClient, install.ReleaseMinisignPublicKey = previousClient, previousKey })
+
+	for _, tc := range []struct {
+		name, key, signature   string
+		wantDigest             string
+		wantErr, wantStrictErr bool
+	}{
+		{name: "signed", key: key, signature: signature, wantDigest: digest},
+		{name: "missing signature", key: key, wantErr: true, wantStrictErr: true},
+		{name: "other key", key: key, signature: otherKey, wantErr: true, wantStrictErr: true},
+		{name: "no key configured", wantDigest: digest, wantStrictErr: true},
+	} {
+		for _, strict := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/strict=%v", tc.name, strict), func(t *testing.T) {
+				install.ReleaseMinisignPublicKey = tc.key
+				http.DefaultClient = &http.Client{Transport: checksumTransport(func(r *http.Request) (*http.Response, error) {
+					status, body := http.StatusOK, checksums
+					if strings.HasSuffix(r.URL.Path, ".minisig") {
+						if body = tc.signature; body == "" {
+							status = http.StatusNotFound
+						}
+					}
+					return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+				})}
+				s := &Server{hubCfg: &types.HubConfig{Security: types.SecurityConfig{StrictSupplyChain: strict}}}
+				got, err := s.bridgeSHA256(context.Background(), githubReleasesBase()+"/v1/claw-bridge-linux-amd64")
+				wantErr := tc.wantErr || (strict && tc.wantStrictErr)
+				if (err != nil) != wantErr {
+					t.Fatalf("got %q, %v; want error %v", got, err, wantErr)
+				}
+				if !wantErr && got != tc.wantDigest {
+					t.Fatalf("got %q, want %q", got, tc.wantDigest)
+				}
+			})
+		}
+	}
+
+	// The key only covers our releases: other sources keep the strict-mode rule.
+	install.ReleaseMinisignPublicKey = key
+	s := &Server{hubCfg: &types.HubConfig{}}
+	if _, err := s.bridgeSHA256(context.Background(), "https://example.com/bridge"); err != nil {
+		t.Fatalf("custom bridge source: %v", err)
 	}
 }
 
