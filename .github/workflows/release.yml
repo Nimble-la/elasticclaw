@@ -22,7 +22,7 @@ env:
   # Base64 line of the minisign public key that signs our releases. Kept here,
   # not in a repository variable, so changing it needs a reviewed PR.
   # Its private half is the MINISIGN_SECRET_KEY secret of the release environment.
-  MINISIGN_PUBLIC_KEY: ""
+  MINISIGN_PUBLIC_KEY: "RWTZzJo5gp7AWjaV+GprWzaXBfQqyF96/NOzTza2MrStoB+egtu5jPTk"
 
 jobs:
   release:
