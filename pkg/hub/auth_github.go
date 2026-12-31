@@ -279,9 +279,9 @@ func (s *Server) githubFetchUser(ctx context.Context, accessToken string) (*gith
 }
 
 func (s *Server) githubCheckAllowlist(ctx context.Context, cfg *types.GitHubOAuthConfig, accessToken, login string) (bool, error) {
-	// If no allowlist is configured, allow any authenticated GitHub user.
+	// Without an allowlist, security.require_oauth_allowlist decides.
 	if len(cfg.AllowedUsers) == 0 && len(cfg.AllowedOrgs) == 0 && len(cfg.AllowedTeams) == 0 {
-		return true, nil
+		return s.allowOpenGitHubOAuth(), nil
 	}
 
 	// Check allowed users

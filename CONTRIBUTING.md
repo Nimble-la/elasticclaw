@@ -48,7 +48,7 @@ npm ci --ignore-scripts
 npm run dev
 ```
 
-Open `http://localhost:3000`. Login password is `admin` by default (or whatever `ui_password:` is in your `hub.yaml`).
+Open `http://localhost:3000`. Login password is `admin` by default, which only works on the hub's own machine, or whatever `ui_password:` is in your `hub.yaml`.
 
 ### Server config
 

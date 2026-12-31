@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -205,22 +206,31 @@ type oauthTokenResponse struct {
 type managedModelAuthCredential struct {
 	Provider string `json:"provider"`
 	Access   string `json:"access"`
+	IDToken  string `json:"id_token,omitempty"`
 	Expires  int64  `json:"expires"`
 }
 
-const managedGrokRefreshSkew = 30 * time.Minute
+const (
+	managedModelAuthRefreshSkew    = 30 * time.Minute
+	managedModelAuthRefreshTimeout = 30 * time.Second
+	// managedRefreshToken stands in for a refresh token in a claw. Refresh
+	// tokens rotate on use, so only the hub may hold and spend them.
+	managedRefreshToken = "elasticclaw-managed"
+)
 
-var errManagedGrokNotConfigured = errors.New("managed Grok authentication is not configured")
+var errManagedModelAuthNotConfigured = errors.New("managed model authentication is not configured")
 
 func logModelAuthRefreshError(clawID string, err error) {
 	shortID := clawID
 	if len(shortID) > 8 {
 		shortID = shortID[:8]
 	}
-	log.Printf("[model-auth] managed Grok credential for claw %s: %v", shortID, err)
+	log.Printf("[model-auth] managed credential for claw %s: %v", shortID, err)
 }
 
-func (s *Server) managedGrokCredential(ctx context.Context, clawID string) (*managedModelAuthCredential, error) {
+// managedModelCredential returns the current access token of the Grok or Codex
+// login the claw uses, refreshing it first when it is about to expire.
+func (s *Server) managedModelCredential(ctx context.Context, clawID string) (*managedModelAuthCredential, error) {
 	var selectedKeyName, tenantID string
 	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(llm_key,''), tenant_id FROM claws WHERE id=?`, clawID).Scan(&selectedKeyName, &tenantID); err != nil {
 		return nil, fmt.Errorf("resolve claw LLM key: %w", err)
@@ -229,20 +239,21 @@ func (s *Server) managedGrokCredential(ctx context.Context, clawID string) (*man
 		return nil, fmt.Errorf("claw does not belong to authenticated tenant")
 	}
 
-	// xAI refresh tokens rotate on every use. Serialize the complete read,
+	// Refresh tokens rotate on every use. Serialize the complete read,
 	// refresh, and persistence sequence so concurrent claws never reuse one.
 	// A hub owns its SQLite database, config file, and listener as one process;
 	// sharing those paths between multiple hub processes is unsupported.
 	s.modelAuthRefreshMu.Lock()
 	defer s.modelAuthRefreshMu.Unlock()
 
+	managed := func(provider string) bool { return provider == "grok" || provider == "codex" }
 	s.mu.RLock()
 	activeKey := resolveActiveKey(s.hubCfg.LLMKeys, selectedKeyName)
 	var profile types.ModelAuthProfileConfig
 	var pendingAuthState string
-	if activeKey != nil && activeKey.Provider == "grok" && activeKey.AuthProfile != "" {
+	if activeKey != nil && managed(activeKey.Provider) && activeKey.AuthProfile != "" {
 		for _, candidate := range s.hubCfg.ModelAuthProfiles {
-			if candidate != nil && candidate.Name == activeKey.AuthProfile && candidate.Provider == "grok" {
+			if candidate != nil && candidate.Name == activeKey.AuthProfile && candidate.Provider == activeKey.Provider {
 				profile = *candidate
 				pendingAuthState = s.modelAuthPending[candidate.Name]
 				break
@@ -250,19 +261,112 @@ func (s *Server) managedGrokCredential(ctx context.Context, clawID string) (*man
 		}
 	}
 	s.mu.RUnlock()
-	if activeKey == nil || activeKey.Provider != "grok" || activeKey.AuthProfile == "" {
-		return nil, errManagedGrokNotConfigured
+	if activeKey == nil || !managed(activeKey.Provider) || activeKey.AuthProfile == "" {
+		return nil, errManagedModelAuthNotConfigured
 	}
 	if profile.Name == "" || profile.AuthState == "" {
-		return nil, fmt.Errorf("Grok auth profile %q has no stored credential", activeKey.AuthProfile)
+		return nil, fmt.Errorf("%s auth profile %q has no stored credential", activeKey.Provider, activeKey.AuthProfile)
 	}
 	if pendingAuthState != "" {
 		profile.AuthState = pendingAuthState
-		if err := s.saveModelAuthProfile("grok", profile.Name, profile.Mode, pendingAuthState); err != nil {
-			log.Printf("[model-auth] retry persistence for Grok profile %q: %v", profile.Name, err)
+		if err := s.saveModelAuthProfile(profile.Provider, profile.Name, profile.Mode, pendingAuthState); err != nil {
+			log.Printf("[model-auth] retry persistence for %s profile %q: %v", profile.Provider, profile.Name, err)
 		}
 	}
 
+	// Finish a refresh even if the claw disconnects: the provider may already
+	// have replaced the refresh token.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), managedModelAuthRefreshTimeout)
+	defer cancel()
+	if profile.Provider == "codex" {
+		return s.managedCodexCredential(ctx, profile)
+	}
+	return s.managedGrokCredential(ctx, profile)
+}
+
+// saveRefreshedModelAuth stores a rotated login. The old refresh token has
+// already been consumed, so on failure the new state is kept in memory and later
+// claw syncs retry the save.
+func (s *Server) saveRefreshedModelAuth(profile types.ModelAuthProfileConfig, authState string) {
+	if err := s.saveModelAuthProfile(profile.Provider, profile.Name, profile.Mode, authState); err != nil {
+		s.rememberPendingModelAuthProfile(profile.Provider, profile.Name, profile.Mode, authState)
+		log.Printf("[model-auth] persist refreshed %s profile %q: %v (retained in memory for retry)", profile.Provider, profile.Name, err)
+	}
+}
+
+// managedCodexCredential must be called with modelAuthRefreshMu held.
+func (s *Server) managedCodexCredential(ctx context.Context, profile types.ModelAuthProfileConfig) (*managedModelAuthCredential, error) {
+	bundle, authFile, document, err := decodeModelAuthFile(profile.AuthState, ".codex/auth.json")
+	if err != nil {
+		return nil, err
+	}
+	tokens, _ := document["tokens"].(map[string]any)
+	if stringFromMap(tokens, "access_token") == "" {
+		return nil, fmt.Errorf("stored Codex credential has no access token")
+	}
+	credential := func() *managedModelAuthCredential {
+		return &managedModelAuthCredential{
+			Provider: "codex",
+			Access:   stringFromMap(tokens, "access_token"),
+			IDToken:  stringFromMap(tokens, "id_token"),
+			Expires:  codexCredentialExpiry(document, tokens).UnixMilli(),
+		}
+	}
+	expiresAt := codexCredentialExpiry(document, tokens)
+	if expiresAt.After(time.Now().Add(managedModelAuthRefreshSkew)) {
+		return credential(), nil
+	}
+
+	refreshToken := stringFromMap(tokens, "refresh_token")
+	if refreshToken == "" {
+		return nil, fmt.Errorf("stored Codex credential has no refresh token")
+	}
+	var token oauthTokenResponse
+	if err := postJSON(ctx, http.DefaultClient, firstNonEmptyString(s.codexTokenEndpoint, codexAuthIssuer+"/oauth/token"), map[string]string{
+		"client_id":     codexAuthClientID,
+		"grant_type":    "refresh_token",
+		"refresh_token": refreshToken,
+	}, &token); err != nil {
+		if expiresAt.After(time.Now()) {
+			log.Printf("[model-auth] refresh Codex profile %q: %v (current token still valid)", profile.Name, err)
+			return credential(), nil
+		}
+		return nil, fmt.Errorf("refresh Codex OAuth: %w", err)
+	}
+	if token.AccessToken == "" {
+		return nil, fmt.Errorf("Codex refresh response missing access token")
+	}
+	tokens["access_token"] = token.AccessToken
+	if token.RefreshToken != "" {
+		tokens["refresh_token"] = token.RefreshToken
+	}
+	if token.IDToken != "" {
+		tokens["id_token"] = token.IDToken
+	}
+	document["last_refresh"] = time.Now().UTC().Format(time.RFC3339Nano)
+	updatedState, err := encodeModelAuthFile(bundle, authFile, document)
+	if err != nil {
+		return nil, err
+	}
+	s.saveRefreshedModelAuth(profile, updatedState)
+	return credential(), nil
+}
+
+// codexCredentialExpiry reads the expiry from the access token. Without one it
+// follows the Codex CLI, which refreshes eight days after the last refresh.
+func codexCredentialExpiry(document, tokens map[string]any) time.Time {
+	if exp, ok := jwtClaims(stringFromMap(tokens, "access_token"))["exp"].(float64); ok && exp > 0 {
+		return time.Unix(int64(exp), 0)
+	}
+	lastRefresh, err := time.Parse(time.RFC3339Nano, stringFromMap(document, "last_refresh"))
+	if err != nil {
+		return time.Unix(0, 0)
+	}
+	return lastRefresh.Add(8 * 24 * time.Hour)
+}
+
+// managedGrokCredential must be called with modelAuthRefreshMu held.
+func (s *Server) managedGrokCredential(ctx context.Context, profile types.ModelAuthProfileConfig) (*managedModelAuthCredential, error) {
 	bundle, authFile, authDocument, authEntry, expiresAt, err := decodeManagedGrokAuth(profile.AuthState)
 	if err != nil {
 		return nil, err
@@ -272,7 +376,7 @@ func (s *Server) managedGrokCredential(ctx context.Context, clawID string) (*man
 		return nil, fmt.Errorf("stored Grok credential has no access token")
 	}
 
-	if !expiresAt.After(time.Now().Add(managedGrokRefreshSkew)) {
+	if !expiresAt.After(time.Now().Add(managedModelAuthRefreshSkew)) {
 		refreshToken := stringFromMap(authEntry, "refresh_token")
 		if refreshToken == "" {
 			return nil, fmt.Errorf("stored Grok credential has no refresh token")
@@ -303,17 +407,11 @@ func (s *Server) managedGrokCredential(ctx context.Context, clawID string) (*man
 		authEntry["key"] = token.AccessToken
 		authEntry["refresh_token"] = token.RefreshToken
 		authEntry["expires_at"] = expiresAt.Format(time.RFC3339Nano)
-		updatedState, err := encodeManagedGrokAuth(bundle, authFile, authDocument)
+		updatedState, err := encodeModelAuthFile(bundle, authFile, authDocument)
 		if err != nil {
 			return nil, err
 		}
-		if err := s.saveModelAuthProfile("grok", profile.Name, profile.Mode, updatedState); err != nil {
-			// The old refresh token has already been consumed. Retain the rotated
-			// state in memory and keep serving its access token while later claw
-			// syncs retry durable persistence.
-			s.rememberPendingModelAuthProfile("grok", profile.Name, profile.Mode, updatedState)
-			log.Printf("[model-auth] persist refreshed Grok OAuth profile %q: %v (retained in memory for retry)", profile.Name, err)
-		}
+		s.saveRefreshedModelAuth(profile, updatedState)
 		accessToken = token.AccessToken
 	}
 
@@ -324,32 +422,46 @@ func (s *Server) managedGrokCredential(ctx context.Context, clawID string) (*man
 	}, nil
 }
 
-func decodeManagedGrokAuth(authState string) (cliAuthBundle, string, map[string]any, map[string]any, time.Time, error) {
+func decodeModelAuthBundle(authState string) (cliAuthBundle, error) {
 	var bundle cliAuthBundle
-	bundleData, err := base64.StdEncoding.DecodeString(authState)
+	data, err := base64.StdEncoding.DecodeString(authState)
 	if err != nil {
-		return bundle, "", nil, nil, time.Time{}, fmt.Errorf("decode Grok auth bundle: %w", err)
+		return bundle, fmt.Errorf("decode model auth bundle: %w", err)
 	}
-	if err := json.Unmarshal(bundleData, &bundle); err != nil {
-		return bundle, "", nil, nil, time.Time{}, fmt.Errorf("parse Grok auth bundle: %w", err)
+	if err := json.Unmarshal(data, &bundle); err != nil {
+		return bundle, fmt.Errorf("parse model auth bundle: %w", err)
 	}
-	var authFile string
-	for name := range bundle.Files {
-		if filepath.ToSlash(name) == ".grok/auth.json" {
-			authFile = name
-			break
+	return bundle, nil
+}
+
+// decodeModelAuthFile returns the bundle, the name path has in it, and the
+// parsed content of that file.
+func decodeModelAuthFile(authState, path string) (cliAuthBundle, string, map[string]any, error) {
+	bundle, err := decodeModelAuthBundle(authState)
+	if err != nil {
+		return bundle, "", nil, err
+	}
+	for name, encoded := range bundle.Files {
+		if filepath.ToSlash(name) != path {
+			continue
 		}
+		data, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			return bundle, "", nil, fmt.Errorf("decode %s: %w", path, err)
+		}
+		var document map[string]any
+		if err := json.Unmarshal(data, &document); err != nil {
+			return bundle, "", nil, fmt.Errorf("parse %s: %w", path, err)
+		}
+		return bundle, name, document, nil
 	}
-	if authFile == "" {
-		return bundle, "", nil, nil, time.Time{}, fmt.Errorf("Grok auth bundle has no .grok/auth.json")
-	}
-	authData, err := base64.StdEncoding.DecodeString(bundle.Files[authFile])
+	return bundle, "", nil, fmt.Errorf("model auth bundle has no %s", path)
+}
+
+func decodeManagedGrokAuth(authState string) (cliAuthBundle, string, map[string]any, map[string]any, time.Time, error) {
+	bundle, authFile, document, err := decodeModelAuthFile(authState, ".grok/auth.json")
 	if err != nil {
-		return bundle, "", nil, nil, time.Time{}, fmt.Errorf("decode Grok auth file: %w", err)
-	}
-	var document map[string]any
-	if err := json.Unmarshal(authData, &document); err != nil {
-		return bundle, "", nil, nil, time.Time{}, fmt.Errorf("parse Grok auth file: %w", err)
+		return bundle, "", nil, nil, time.Time{}, err
 	}
 	var entry map[string]any
 	preferredKey := grokAuthIssuer + "::" + grokAuthClientID
@@ -366,16 +478,16 @@ func decodeManagedGrokAuth(authState string) (cliAuthBundle, string, map[string]
 	return bundle, authFile, document, entry, expiresAt, nil
 }
 
-func encodeManagedGrokAuth(bundle cliAuthBundle, authFile string, document map[string]any) (string, error) {
+func encodeModelAuthFile(bundle cliAuthBundle, authFile string, document map[string]any) (string, error) {
 	authData, err := json.MarshalIndent(document, "", "  ")
 	if err != nil {
-		return "", fmt.Errorf("encode Grok auth file: %w", err)
+		return "", fmt.Errorf("encode model auth file: %w", err)
 	}
 	authData = append(authData, '\n')
 	bundle.Files[authFile] = base64.StdEncoding.EncodeToString(authData)
 	bundleData, err := json.Marshal(bundle)
 	if err != nil {
-		return "", fmt.Errorf("encode Grok auth bundle: %w", err)
+		return "", fmt.Errorf("encode model auth bundle: %w", err)
 	}
 	return base64.StdEncoding.EncodeToString(bundleData), nil
 }
@@ -980,6 +1092,57 @@ func (s *Server) rememberPendingModelAuthProfile(provider, name, mode, authState
 	s.modelAuthPending[name] = authState
 }
 
+// clawModelAuthState returns the login state to send to a claw: the stored one
+// with every refresh token replaced by a placeholder.
+func clawModelAuthState(authState string) (string, error) {
+	bundle, err := decodeModelAuthBundle(authState)
+	if err != nil {
+		return "", err
+	}
+	for name, encoded := range bundle.Files {
+		data, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			return "", fmt.Errorf("decode %s: %w", name, err)
+		}
+		if !bytes.Contains(data, []byte("refresh")) {
+			continue
+		}
+		var document any
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.UseNumber()
+		if err := decoder.Decode(&document); err != nil {
+			return "", fmt.Errorf("parse %s: %w", name, err)
+		}
+		replaceRefreshTokens(document)
+		if data, err = json.MarshalIndent(document, "", "  "); err != nil {
+			return "", fmt.Errorf("encode %s: %w", name, err)
+		}
+		bundle.Files[name] = base64.StdEncoding.EncodeToString(append(data, '\n'))
+	}
+	data, err := json.Marshal(bundle)
+	if err != nil {
+		return "", fmt.Errorf("encode model auth bundle: %w", err)
+	}
+	return base64.StdEncoding.EncodeToString(data), nil
+}
+
+func replaceRefreshTokens(value any) {
+	switch value := value.(type) {
+	case []any:
+		for _, item := range value {
+			replaceRefreshTokens(item)
+		}
+	case map[string]any:
+		for key, item := range value {
+			if token, ok := item.(string); ok && token != "" && (key == "refresh_token" || key == "refresh") {
+				value[key] = managedRefreshToken
+				continue
+			}
+			replaceRefreshTokens(item)
+		}
+	}
+}
+
 func buildModelAuthEnv(cfg *types.HubConfig, selectedKeyName string) string {
 	if cfg == nil {
 		return ""
@@ -995,7 +1158,12 @@ func buildModelAuthEnv(cfg *types.HubConfig, selectedKeyName string) string {
 		if profile.Provider != key.Provider {
 			continue
 		}
-		return fmt.Sprintf("export ELASTICCLAW_MODEL_AUTH_PROVIDER=%q\nexport ELASTICCLAW_MODEL_AUTH_STATE=%q\n", profile.Provider, profile.AuthState)
+		authState, err := clawModelAuthState(profile.AuthState)
+		if err != nil {
+			log.Printf("[model-auth] profile %q not sent to the claw: %v", profile.Name, err)
+			return ""
+		}
+		return fmt.Sprintf("export ELASTICCLAW_MODEL_AUTH_PROVIDER=%q\nexport ELASTICCLAW_MODEL_AUTH_STATE=%q\n", profile.Provider, authState)
 	}
 	return ""
 }

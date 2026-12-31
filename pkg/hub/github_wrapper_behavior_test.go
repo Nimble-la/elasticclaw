@@ -55,7 +55,7 @@ echo password=tok
 `)
 	writeScript(t, realGh, "#!/bin/bash\nexit 0\n")
 
-	wrapper := heredocBody(t, buildGitHubCLIWrapperInstallScript("https://hub.example.com", "claw-123", "claw-token"), "GHEOF")
+	wrapper := heredocBody(t, buildGitHubCLIWrapperInstallScript("https://hub.example.com", "claw-123"), "GHEOF")
 	wrapper = strings.ReplaceAll(wrapper, "/usr/local/bin/elasticclaw-git-credentials", helper)
 	wrapper = strings.ReplaceAll(wrapper, "__ELASTICCLAW_REAL_GH__", realGh)
 	wrapperPath := filepath.Join(dir, "gh")
@@ -130,6 +130,9 @@ func TestDaytonaCredentialHelperRetryPolicy(t *testing.T) {
 			var calls atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				n := int(calls.Add(1)) - 1
+				if r.Header.Get("Authorization") != `Bearer to"k\en` || r.URL.RawQuery != "repo=acme%2Fweb" {
+					t.Errorf("auth = %q, query = %q", r.Header.Get("Authorization"), r.URL.RawQuery)
+				}
 				status := tc.statuses[min(n, len(tc.statuses)-1)]
 				if status != http.StatusOK {
 					http.Error(w, "nope", status)
@@ -139,7 +142,9 @@ func TestDaytonaCredentialHelperRetryPolicy(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			helper := heredocBody(t, buildDaytonaCredentialHelperScript(srv.URL+"/api/github/token/c?claw_token=x"), "CREDEOF")
+			helper := heredocBody(t, buildDaytonaCredentialHelperScript(srv.URL+"/api/github/token/c", `to"k\en`), "CREDEOF")
+			authFile := filepath.Join(t.TempDir(), "hub-auth")
+			writeScript(t, authFile, heredocBody(t, buildHubAuthInstallScript(`to"k\en`), "AUTHEOF"))
 			if !strings.Contains(helper, "sleep 3") {
 				t.Fatal("helper no longer sleeps 3s between retries; update this test")
 			}
@@ -148,6 +153,7 @@ func TestDaytonaCredentialHelperRetryPolicy(t *testing.T) {
 			writeScript(t, path, helper)
 
 			cmd := exec.Command("bash", path, "get")
+			cmd.Env = append(os.Environ(), "ELASTICCLAW_HUB_AUTH_FILE="+authFile)
 			cmd.Stdin = strings.NewReader("protocol=https\nhost=github.com\npath=acme/web.git\n\n")
 			out, err := cmd.CombinedOutput()
 			if gotOK := err == nil && strings.Contains(string(out), "password=ghs_test"); gotOK != tc.wantOK {
@@ -157,5 +163,20 @@ func TestDaytonaCredentialHelperRetryPolicy(t *testing.T) {
 				t.Fatalf("calls = %d, want %d", got, tc.wantCalls)
 			}
 		})
+	}
+}
+
+func TestInstalledGitHubScriptsKeepTokenOutOfReadableFiles(t *testing.T) {
+	const token = "claw-token-value"
+	for name, script := range map[string]string{
+		"daytona": buildDaytonaCredentialHelperScript("https://hub.example.com/api/github/token/c", token),
+		"ssh":     buildGitHubCredentialHelper(token, "https://hub.example.com", "c", nil),
+	} {
+		if got := strings.Count(script, token); got != 1 {
+			t.Errorf("%s: token appears %d times, want only in the auth file", name, got)
+		}
+		if !strings.Contains(heredocBody(t, script, "AUTHEOF"), token) {
+			t.Errorf("%s: token is not in the auth file", name)
+		}
 	}
 }

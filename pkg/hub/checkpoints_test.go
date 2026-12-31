@@ -384,7 +384,7 @@ func TestRestoreCheckpointToDocker(t *testing.T) {
 			files := checkpointRestoreTestFiles(t, []string{"workspace content", "agent content", "config content"})
 			files[0].Path = "workspace/repo/file.txt"
 			files[1].Path = ".openclaw/agents/main/agent.json"
-			files[2].Path = ".openclaw/openclaw.json"
+			files[2].Path = ".openclaw/agents/main/config.json"
 			files[0].Mode = 0o755
 			const staging = "/home/claw/.elasticclaw/checkpoint-restore/"
 			p := &checkpointDockerCopier{files: map[string]string{}}
@@ -451,7 +451,7 @@ func TestRestoreCheckpointToDocker(t *testing.T) {
 			if err := json.Unmarshal([]byte(p.files[staging+".complete"]), &manifest); err != nil {
 				t.Fatal(err)
 			}
-			if len(manifest.Files) != 3 || manifest.Files[0] != (dockerCheckpointManifestFile{Path: "workspace/repo/file.txt", Mode: 0o755}) || manifest.Files[2].Path != ".openclaw/openclaw.json" {
+			if len(manifest.Files) != 3 || manifest.Files[0] != (dockerCheckpointManifestFile{Path: "workspace/repo/file.txt", Mode: 0o755}) || manifest.Files[2].Path != ".openclaw/agents/main/config.json" {
 				t.Fatalf("marker manifest = %+v", manifest)
 			}
 			var restored string
@@ -474,6 +474,8 @@ func TestRestoreCheckpointFilesSkipsOpenClawAgentDB(t *testing.T) {
 	files := []types.CheckpointFile{
 		{Path: "workspace/main.go"},
 		{Path: ".openclaw/openclaw.json"},
+		{Path: ".openclaw/identity/device.json"},
+		{Path: "workspace/.openclaw/openclaw.json"},
 		{Path: ".openclaw/agents/main/agent/openclaw-agent.sqlite-wal"},
 		{Path: ".openclaw/agents/main/agent/openclaw-agent.sqlite-shm"},
 		{Path: ".openclaw/agents/main/agent/openclaw-agent.sqlite.generation-writer.sqlite"},
@@ -502,7 +504,7 @@ func TestRestoreCheckpointFilesSkipsOpenClawAgentDB(t *testing.T) {
 	for _, f := range got {
 		paths = append(paths, f.Path)
 	}
-	if want := []string{"workspace/main.go", ".openclaw/openclaw.json", "workspace/openclaw-agent.sqlite-backup"}; strings.Join(paths, ",") != strings.Join(want, ",") {
+	if want := []string{"workspace/main.go", "workspace/.openclaw/openclaw.json", "workspace/openclaw-agent.sqlite-backup"}; strings.Join(paths, ",") != strings.Join(want, ",") {
 		t.Fatalf("restored paths = %v, want %v", paths, want)
 	}
 }

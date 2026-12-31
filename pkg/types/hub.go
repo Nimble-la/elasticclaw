@@ -220,6 +220,14 @@ func IsOpenClawAgentDBFile(filePath string) bool {
 		strings.HasPrefix(path.Base(slashed), "openclaw-agent.sqlite")
 }
 
+// IsSandboxOwnedOpenClawFile reports whether the checkpoint path is a file each
+// sandbox creates for itself: OpenClaw's config, which holds the gateway
+// password, and the device identity. Checkpoints neither store nor restore them.
+func IsSandboxOwnedOpenClawFile(checkpointPath string) bool {
+	return checkpointPath == ".openclaw/openclaw.json" ||
+		strings.HasPrefix(checkpointPath, ".openclaw/identity/")
+}
+
 // CheckpointFile describes one content-addressed file in a bridge checkpoint.
 type CheckpointFile struct {
 	Path   string `json:"path"`

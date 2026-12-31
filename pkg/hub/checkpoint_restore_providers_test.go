@@ -214,9 +214,9 @@ func TestCheckpointRestoreReappliesExtraProviders(t *testing.T) {
 					return "", err
 				}
 				s.markRestoreApplied("claw", id)
-				// The overlay alone drops the registration (the bug).
-				if got := openAIWildcardRuntime(readJSONFile(t, openclawJSON)); got != "" {
-					t.Errorf("stale checkpoint did not overwrite openclaw.json: openai/* runtime %q", got)
+				// The sandbox keeps its own openclaw.json, whatever the checkpoint holds.
+				if got := openAIWildcardRuntime(readJSONFile(t, openclawJSON)); got != "openclaw" {
+					t.Errorf("checkpoint overwrote openclaw.json: openai/* runtime %q", got)
 				}
 				return id, nil
 			}
@@ -235,8 +235,8 @@ func TestCheckpointRestoreReappliesExtraProviders(t *testing.T) {
 			if got := openAIWildcardRuntime(cfg); got != "openclaw" {
 				t.Fatalf("openai/* did not survive the restore: runtime %q", got)
 			}
-			if cfg["checkpointMarker"] != true {
-				t.Fatal("reapply dropped restored openclaw.json content")
+			if _, restored := cfg["checkpointMarker"]; restored {
+				t.Fatal("openclaw.json was restored from the checkpoint")
 			}
 			if model := cfg["agents"].(map[string]any)["defaults"].(map[string]any)["model"]; model != "anthropic/claude-sonnet-4-6" {
 				t.Fatalf("reapply changed the restored default model: %v", model)

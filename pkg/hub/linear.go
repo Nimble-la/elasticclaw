@@ -168,7 +168,7 @@ func (s *Server) validateLinearSignature(workspaceName string, body []byte, sig 
 		}
 	}
 	if workspaceName != "" {
-		return !hasAnySecret
+		return !hasAnySecret && s.allowUnsignedWebhook("linear", webhookSource(workspaceName))
 	}
 
 	// Check integration-level secrets
@@ -232,7 +232,7 @@ func (s *Server) validateLinearSignature(workspaceName string, body []byte, sig 
 	if hasAnySecret {
 		return false
 	}
-	return true // no secrets configured
+	return s.allowUnsignedWebhook("linear", hubWebhookRoute)
 }
 
 func (s *Server) processLinearEvent(workspaceName string, payload linearWebhookPayload) {

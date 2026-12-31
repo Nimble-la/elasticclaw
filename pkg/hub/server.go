@@ -2,12 +2,12 @@ package hub
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -69,13 +69,14 @@ type Server struct {
 	// or inserts after [DONE] drops queued nudges; keyed by claw ID across reconnects.
 	clawSignalLocks sync.Map // claw_id -> *sync.Mutex; acquire before s.mu or cc.mu
 
-	db        *sql.DB
-	addr      string
-	hubCfg    *types.HubConfig
-	identity  *HubIdentity
-	mux       *http.ServeMux
-	artifacts artifact.Store
-	dataDir   string
+	db           *sql.DB
+	addr         string
+	hubCfg       *types.HubConfig
+	identity     *HubIdentity
+	failedLogins failedLogins
+	mux          *http.ServeMux
+	artifacts    artifact.Store
+	dataDir      string
 
 	mu    sync.RWMutex
 	claws map[string]*clawConn // claw_id -> conn
@@ -192,6 +193,7 @@ type Server struct {
 	modelAuthRefreshMu  sync.Mutex
 	modelAuthPending    map[string]string // rotated auth state awaiting durable config persistence
 	grokTokenEndpoint   string            // test seam; defaults to the xAI OAuth token endpoint
+	codexTokenEndpoint  string            // test seam; defaults to the OpenAI OAuth token endpoint
 	pollWarningMu       sync.Mutex
 	pollWarnings        map[string]struct{}
 	noProgressMu        sync.Mutex // serializes pause/resume state across the DB and active connection
@@ -205,6 +207,8 @@ type Server struct {
 	// duplicate claws. Keyed by issue transition fingerprint; entries expire after 30s.
 	webhookDedup   map[string]time.Time
 	webhookDedupMu sync.Mutex
+
+	securityWarnings sync.Map // [security] messages already logged
 
 	// promoteMu serializes promotePendingClaws to prevent TOCTOU race where
 	// multiple terminating claws each read active < max and promote, exceeding limit.
@@ -224,6 +228,7 @@ type Server struct {
 	reaperMu                       sync.Mutex
 	reaperFirstSeen                map[string]time.Time
 	usageCostRatios                sync.Map
+	gitHubTrust                    gitHubTrustCache
 	nowFunc                        func() time.Time
 	terminateVMOverride            func(provider, id string) error // test seam for terminal cleanup
 	replicatedVMTerminatedOverride func(context.Context, string, time.Time) (bool, error)
@@ -286,6 +291,9 @@ type Server struct {
 	// (which prunes it via pruneScheduledState), hence the lock.
 	scheduledFailureMu         sync.Mutex
 	scheduledTransientFailures map[string]scheduledFailureStreak
+
+	// clawTokenKey signs per-claw tokens. Set once at startup.
+	clawTokenKey []byte
 }
 
 // cachedNotifier is one constructed notifier plus the config/secret digest it
@@ -726,6 +734,10 @@ func NewServer(addr, dbPath, identityDir string, hubCfg *types.HubConfig) (*Serv
 		_ = db.Close()
 		return nil, fmt.Errorf("ticket cursor key: %w", err)
 	}
+	if err := srv.loadClawTokenKey(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("claw token key: %w", err)
+	}
 	if srv.livenessEnabled() {
 		srv.reconcileOnBoot()
 	}
@@ -740,6 +752,7 @@ func NewServer(addr, dbPath, identityDir string, hubCfg *types.HubConfig) (*Serv
 	go srv.runAPITokenAuditPruner()
 	if srv.livenessEnabled() {
 		go srv.runReaper()
+		go srv.runOrphanSweep()
 	}
 
 	// The notification baseline must exist BEFORE any event producer starts:
@@ -838,7 +851,7 @@ func (s *Server) run(ctx context.Context, opts ...RunOptions) error {
 
 	log.Printf("ElasticClaw Hub listening on %s", s.addr)
 	if s.hubCfg.UIPassword == "" {
-		log.Printf("⚠️  Web UI password not set — using default: 'admin'. Set ui_password in hub.yaml to secure the UI.")
+		log.Printf("⚠️  Web UI password not set — the default 'admin' only works on this machine. Set ui_password in hub.yaml to log in from elsewhere.")
 	}
 	err := srv.ListenAndServe()
 	if errors.Is(err, http.ErrServerClosed) {
@@ -1178,14 +1191,13 @@ func (s *Server) withConfigMutationAuth(next http.HandlerFunc) http.HandlerFunc 
 		}
 
 		s.mu.RLock()
-		hubToken := s.hubCfg.Token
 		var accessCfg *types.AccessConfig
 		if s.hubCfg.Auth != nil {
 			accessCfg = s.hubCfg.Auth.Access
 		}
 		s.mu.RUnlock()
 
-		if token == hubToken && hubToken != "" {
+		if s.isHubToken(token) || (!queryToken && s.isPasswordSession(token)) {
 			next(w, r)
 			return
 		}
@@ -1227,10 +1239,7 @@ func (s *Server) resolveAuthToken(token string) (tenantID, githubLogin string, o
 	}
 	// Accept the hub config token directly — this means a token change in hub.yaml
 	// takes effect immediately without requiring a DB migration.
-	s.mu.RLock()
-	hubCfgToken := s.hubCfg.Token
-	s.mu.RUnlock()
-	if token == hubCfgToken && hubCfgToken != "" {
+	if s.isHubToken(token) || s.isPasswordSession(token) {
 		if tid, err := s.githubTenantID(); err == nil {
 			return tid, "", true
 		}
@@ -1292,29 +1301,6 @@ func (s *Server) tenantByClawToken(token string) (string, error) {
 	return id, err
 }
 
-// validClawToken reports whether token authenticates a request for clawID:
-// either the configured hub claw token, or a tenant's claw token (as on the WS
-// register path) when clawID belongs to that tenant. An empty token or empty
-// expected value never matches.
-func (s *Server) validClawToken(token, clawID string) bool {
-	if token == "" {
-		return false
-	}
-	s.mu.RLock()
-	want := s.hubCfg.ClawToken
-	s.mu.RUnlock()
-	if want != "" && subtle.ConstantTimeCompare([]byte(token), []byte(want)) == 1 {
-		return true
-	}
-	tenantID, err := s.tenantByClawToken(token)
-	if err != nil {
-		return false
-	}
-	var owned int
-	err = s.db.QueryRow(`SELECT 1 FROM claws WHERE id = ? AND tenant_id = ?`, clawID, tenantID).Scan(&owned)
-	return err == nil
-}
-
 // ─── REST handlers ────────────────────────────────────────────────────────────
 
 // ─── Web UI auth (for embedded/static web UI) ───────────────────────────────────
@@ -1329,7 +1315,7 @@ func (s *Server) resolveUIPassword() string {
 	if s.hubCfg.UIPassword != "" {
 		return s.hubCfg.UIPassword
 	}
-	return "admin"
+	return defaultUIPassword
 }
 
 func (s *Server) withWebAuth(next http.HandlerFunc) http.HandlerFunc {
@@ -1342,13 +1328,10 @@ func (s *Server) withWebAuth(next http.HandlerFunc) http.HandlerFunc {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		s.mu.RLock()
-		hubToken := s.hubCfg.Token
-		s.mu.RUnlock()
 		sessionSecret := s.webSessionSecret()
 
-		// Accept shared hub token (existing behavior)
-		if token == hubToken {
+		// The hub token, or a password login
+		if s.isHubToken(token) || s.isPasswordSession(token) {
 			next(w, r)
 			return
 		}
@@ -1391,7 +1374,6 @@ func (s *Server) withWebAdminAuth(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		s.mu.RLock()
-		hubToken := s.hubCfg.Token
 		var accessCfg *types.AccessConfig
 		if s.hubCfg.Auth != nil {
 			accessCfg = s.hubCfg.Auth.Access
@@ -1400,7 +1382,7 @@ func (s *Server) withWebAdminAuth(next http.HandlerFunc) http.HandlerFunc {
 		sessionSecret := s.webSessionSecret()
 
 		// Password-authenticated sessions keep existing admin access.
-		if token == hubToken {
+		if s.isHubToken(token) || s.isPasswordSession(token) {
 			next(w, r)
 			return
 		}
@@ -1420,38 +1402,6 @@ func (s *Server) withWebAdminAuth(next http.HandlerFunc) http.HandlerFunc {
 
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 	}
-}
-
-func (s *Server) handleWebLogin(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	s.mu.RLock()
-	disablePassword := s.hubCfg.Auth != nil && s.hubCfg.Auth.DisablePasswordAuth
-	s.mu.RUnlock()
-	if disablePassword {
-		http.Error(w, "password login disabled", http.StatusForbidden)
-		return
-	}
-	var body struct {
-		Password string `json:"password"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
-	}
-	if body.Password != s.resolveUIPassword() {
-		http.Error(w, "invalid password", http.StatusUnauthorized)
-		return
-	}
-	s.mu.RLock()
-	hubToken := s.hubCfg.Token
-	s.mu.RUnlock()
-	jsonOK(w, map[string]interface{}{
-		"ok":       true,
-		"hubToken": hubToken, // hub API token — browser uses for all hub calls
-	})
 }
 
 func (s *Server) handleWebLogout(w http.ResponseWriter, r *http.Request) {
@@ -1883,8 +1833,8 @@ func (s *Server) handleCreateClaw(w http.ResponseWriter, r *http.Request, tenant
 	clawID := uuid.New().String()
 
 	// Build env to inject: hub connection info so the claw can register back
+	clawToken := s.clawTokenFor(clawID)
 	s.mu.RLock()
-	clawToken := s.hubCfg.ClawToken
 	hubSecrets := s.hubCfg.Secrets
 	s.mu.RUnlock()
 	envFilter := sandboxEnvFilter{}
@@ -2964,7 +2914,8 @@ func (s *Server) canViewMessages(w http.ResponseWriter, r *http.Request, tenantI
 // ─── Claw WebSocket ───────────────────────────────────────────────────────────
 
 func (s *Server) handleClawWS(w http.ResponseWriter, r *http.Request) {
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	// Claws are not browsers, so a request from another site's page is refused.
+	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
 	}
@@ -2994,17 +2945,22 @@ func (s *Server) handleClawWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tenantID, err := s.tenantByClawToken(rp.Token)
+	identity, err := s.resolveClawToken(rp.Token)
+	if err == nil && rp.ClawID != "" && !identity.allows(rp.ClawID) {
+		err = errInvalidClawToken
+	}
 	if err != nil {
 		log.Printf("[claw ws] invalid token for claw %.8s: received_len=%d configured_len=%d err=%v", rp.ClawID, len(rp.Token), len(s.hubCfg.ClawToken), err)
 		conn.Close(websocket.StatusPolicyViolation, "invalid token")
 		return
 	}
 
-	clawID := rp.ClawID
+	tenantID := identity.tenantID
+	clawID := cmp.Or(rp.ClawID, identity.clawID)
 	if clawID == "" {
 		clawID = uuid.New().String()
 	}
+	s.warnSharedClawToken(identity, clawID)
 
 	// Check if this is a status channel registration BEFORE any DB upsert.
 	// Status channels must not mutate claw DB state (rp.GatewayReady is nil,
@@ -3184,10 +3140,10 @@ func (s *Server) handleClawWS(w http.ResponseWriter, r *http.Request) {
 	}
 	modelAuthAuthorized := s.validModelAuthToken(clawID, rp.ModelAuthToken)
 	if modelAuthAuthorized {
-		credential, credentialErr := s.managedGrokCredential(context.WithValue(ctx, ctxTenantKey{}, tenantID), clawID)
+		credential, credentialErr := s.managedModelCredential(context.WithValue(ctx, ctxTenantKey{}, tenantID), clawID)
 		if credentialErr == nil {
 			ackPayload["model_auth_credential"] = credential
-		} else if !errors.Is(credentialErr, errManagedGrokNotConfigured) {
+		} else if !errors.Is(credentialErr, errManagedModelAuthNotConfigured) {
 			logModelAuthRefreshError(clawID, credentialErr)
 			ackPayload["model_auth_error"] = "managed model authentication is unavailable"
 		}
@@ -3937,9 +3893,9 @@ func (s *Server) handleClawWS(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			s.goBG("model auth sync", func() {
-				credential, err := s.managedGrokCredential(context.WithValue(ctx, ctxTenantKey{}, tenantID), clawID)
+				credential, err := s.managedModelCredential(context.WithValue(ctx, ctxTenantKey{}, tenantID), clawID)
 				if err != nil {
-					if !errors.Is(err, errManagedGrokNotConfigured) {
+					if !errors.Is(err, errManagedModelAuthNotConfigured) {
 						logModelAuthRefreshError(clawID, err)
 					}
 					return
@@ -4083,6 +4039,8 @@ func (s *Server) handleUserWS(w http.ResponseWriter, r *http.Request) {
 		s.mu.RUnlock()
 	}
 
+	// Any origin: the token is in the URL, not a cookie, and the UI may be
+	// served from another host.
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
@@ -4434,6 +4392,7 @@ func (s *Server) provisionDaytona(ctx context.Context, clawID string, req types.
 	createReq := types.CreateRequest{
 		Name:          req.ProviderName, // stable ec-<shortid>, decoupled from display name
 		FromImage:     snapshot,
+		Labels:        s.sandboxLabels(),
 		TemplateFiles: files,
 		Env:           env,
 	}
@@ -4801,9 +4760,7 @@ echo "preflight ok"`); err != nil {
 		return err
 	}
 
-	s.mu.RLock()
-	clawToken := s.hubCfg.ClawToken
-	s.mu.RUnlock()
+	clawToken := s.clawTokenFor(clawID)
 
 	// Write template files (SOUL.md, AGENTS.md, etc.) to the workspace before
 	// the bridge starts so BOOTSTRAP.md and friends are present for the first turn.
@@ -4884,13 +4841,13 @@ echo "preflight ok"`); err != nil {
 		// Use the hub directly during bootstrap. The bridge is intentionally not
 		// started yet so startup cannot race ahead of template file writes and
 		// bootstrap_ok gating.
-		// Base token URL. The credential helper appends &repo=owner/name when git
+		// Base token URL. The credential helper appends ?repo=owner/name when git
 		// supplies a path so large workspaces mint single-repo tokens (GitHub caps
 		// scoped tokens at 50 names and install-wide tokens over-grant).
-		tokenURL := fmt.Sprintf("%s/api/github/token/%s?claw_token=%s", s.clawHubURL(), clawID, clawToken)
+		tokenURL := fmt.Sprintf("%s/api/github/token/%s", s.clawHubURL(), clawID)
 
 		// Step 5a: write the credential helper binary
-		credHelperScript := buildDaytonaCredentialHelperScript(tokenURL)
+		credHelperScript := buildDaytonaCredentialHelperScript(tokenURL, clawToken)
 		if err := exec("install git credential helper", 20*time.Second, credHelperScript); err != nil {
 			return fmt.Errorf("install git credential helper: %w", err)
 		} else {
@@ -4917,7 +4874,7 @@ command -v gh >/dev/null 2>&1 && gh --version >/dev/null 2>&1`
 			configureGitHubTokenRefresh := `export HOME=/home/daytona
 set +x
 ` + buildGitHubTokenProfileInstallScript() + `
-` + buildGitHubCLIWrapperInstallScript(s.clawHubURL(), clawID, clawToken) + `
+` + buildGitHubCLIWrapperInstallScript(s.clawHubURL(), clawID) + `
 . /etc/profile.d/elasticclaw-github.sh
 command -v gh
 [ -n "${GH_TOKEN:-}" ]
@@ -6106,9 +6063,9 @@ func (s *Server) bootstrapExedev(ctx context.Context, clawID, vmName string, p *
 	s.mu.RLock()
 	llmKeyEnv := buildLLMKeyEnv(s.hubCfg.LLMKeys, llmKeyName)
 	modelAuthEnv := buildModelAuthEnv(s.hubCfg, llmKeyName)
-	clawToken := s.hubCfg.ClawToken
 	hubCfg := s.hubCfg
 	s.mu.RUnlock()
+	clawToken := s.clawTokenFor(clawID)
 
 	linearToken := resolveLinearToken(hubCfg, linearWorkspace)
 	defaultModel := templateDefaultModel
@@ -6234,7 +6191,7 @@ func (s *Server) bootstrapExedev(ctx context.Context, clawID, vmName string, p *
 	workspaceName := clawWorkspaceName(templateName, tagsJSON)
 	if shouldInstallGitHubCredentialHelper(hubCfg, workspaceName) {
 		s.setBootstrapStatus(clawID, "Preparing repository access")
-		credHelper := buildGitHubCredentialHelper(hubCfg, s.clawHubURL(), clawID, githubRepos)
+		credHelper := buildGitHubCredentialHelper(clawToken, s.clawHubURL(), clawID, githubRepos)
 		if strings.HasPrefix(credHelper, githubCredentialHelperSkipPrefix) {
 			return fmt.Errorf("configure GitHub credentials: %s", strings.TrimPrefix(credHelper, "# "))
 		}
@@ -6276,9 +6233,9 @@ func (s *Server) provisionDocker(ctx context.Context, clawID string, req types.C
 	s.mu.RLock()
 	llmKeyEnv := buildLLMKeyEnv(s.hubCfg.LLMKeys, llmKeyName)
 	modelAuthEnv := buildModelAuthEnv(s.hubCfg, llmKeyName)
-	clawToken := s.hubCfg.ClawToken
 	hubCfg := s.hubCfg
 	s.mu.RUnlock()
+	clawToken := s.clawTokenFor(clawID)
 
 	linearToken := resolveLinearToken(hubCfg, linearWorkspace)
 	defaultModel := templateDefaultModel
@@ -6340,8 +6297,9 @@ func (s *Server) provisionDocker(ctx context.Context, clawID string, req types.C
 	}
 
 	createReq := types.CreateRequest{
-		Name: req.ProviderName,
-		Env:  containerEnv,
+		Name:   req.ProviderName,
+		Labels: s.sandboxLabels(),
+		Env:    containerEnv,
 	}
 
 	instance, err := createDockerContainer(p, ctx, createReq)
@@ -6538,9 +6496,9 @@ func (s *Server) provisionLambdaMicroVMs(ctx context.Context, clawID string, req
 	s.mu.RLock()
 	llmKeyEnv := buildLLMKeyEnv(s.hubCfg.LLMKeys, llmKeyName)
 	modelAuthEnv := buildModelAuthEnv(s.hubCfg, llmKeyName)
-	clawToken := s.hubCfg.ClawToken
 	hubCfg := s.hubCfg
 	s.mu.RUnlock()
+	clawToken := s.clawTokenFor(clawID)
 
 	linearToken := resolveLinearToken(hubCfg, linearWorkspace)
 	defaultModel := templateDefaultModel
@@ -7741,9 +7699,9 @@ func (s *Server) bootstrapReplicated(clawID, clawName, vmID string, cfg types.Pr
 	// Inject all configured LLM keys, prioritizing the selected key if specified
 	llmKeyEnv := buildLLMKeyEnv(s.hubCfg.LLMKeys, llmKeyName)
 	modelAuthEnv := buildModelAuthEnv(s.hubCfg, llmKeyName)
-	clawToken := s.hubCfg.ClawToken
 	hubCfg := s.hubCfg
 	s.mu.RUnlock()
+	clawToken := s.clawTokenFor(clawID)
 	llmBootstrap := buildOpenClawLLMBootstrap(hubCfg.LLMKeys, llmKeyName, defaultModel, loadClawLLMProvidersRaw(s.db, clawID))
 
 	script := GenerateReplicatedBootstrapScript(BootstrapParams{
@@ -7915,7 +7873,7 @@ This should return "username=x-access-token" and a password. The helper is the s
 	_ = s.db.QueryRow(`SELECT COALESCE(tags,'[]') FROM claws WHERE id=?`, clawID).Scan(&tagsJSON)
 	workspaceName := clawWorkspaceName(templateName, tagsJSON)
 	if shouldInstallGitHubCredentialHelper(hubCfg, workspaceName) {
-		credHelper := buildGitHubCredentialHelper(hubCfg, s.clawHubURL(), clawID, githubRepos)
+		credHelper := buildGitHubCredentialHelper(clawToken, s.clawHubURL(), clawID, githubRepos)
 		if strings.HasPrefix(credHelper, githubCredentialHelperSkipPrefix) {
 			s.stopAgentIfInstance(clawID, vmID, fmt.Sprintf("Bootstrap failed: could not configure GitHub credentials: %s", strings.TrimPrefix(credHelper, "# ")), false)
 			return
@@ -8143,6 +8101,19 @@ func buildGitHubCloneScript(repos []types.GitHubRepoAccess) string {
 	return b.String()
 }
 
+// buildHubAuthInstallScript stores the claw token in a curl config file that
+// only the sandbox user can read. The installed helpers pass it to curl with
+// -K, so the token is not in a script, a command line, or a URL.
+func buildHubAuthInstallScript(clawToken string) string {
+	header := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace("Authorization: Bearer " + clawToken)
+	return `sudo mkdir -p /etc/elasticclaw || exit 1
+sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" /dev/null /etc/elasticclaw/hub-auth || exit 1
+cat > /etc/elasticclaw/hub-auth << 'AUTHEOF'
+header = "` + header + `"
+AUTHEOF
+[ -s /etc/elasticclaw/hub-auth ] || exit 1`
+}
+
 // buildDaytonaCredentialHelperScript installs the git credential helper on a
 // Daytona sandbox. The helper retries transient failures (the token endpoint
 // may lag right after the claw row is created) but fails fast on permanent
@@ -8150,8 +8121,9 @@ func buildGitHubCloneScript(repos []types.GitHubRepoAccess) string {
 //
 // NOTE: %% escapes are for fmt.Sprintf — the written shell script must
 // still contain single % for bash parameter expansion (${p%.git}, etc.).
-func buildDaytonaCredentialHelperScript(tokenURL string) string {
+func buildDaytonaCredentialHelperScript(tokenURL, clawToken string) string {
 	return fmt.Sprintf(`export HOME=/home/daytona
+%s
 sudo tee /usr/local/bin/elasticclaw-git-credentials > /dev/null << 'CREDEOF'
 #!/bin/bash
 # Parse git credential protocol fields (path enables single-repo token minting).
@@ -8170,7 +8142,7 @@ while IFS= read -r line; do
           rest="${p#*/}"
           name="${rest%%%%/*}"
           if [ -n "$owner" ] && [ -n "$name" ] && [ "$owner" != "$p" ]; then
-            repo_query="&repo=$(printf '%%s' "$owner/$name" | python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.stdin.read().strip(), safe=""))')"
+            repo_query="?repo=$(printf '%%s' "$owner/$name" | python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.stdin.read().strip(), safe=""))')"
           fi
           ;;
       esac
@@ -8181,7 +8153,7 @@ done
 base_url=%q
 response=""
 for i in $(seq 1 10); do
-  out=$(curl -s --max-time 35 -w '\n%%{http_code}' "${base_url}${repo_query}")
+  out=$(curl -s -K "${ELASTICCLAW_HUB_AUTH_FILE:-/etc/elasticclaw/hub-auth}" --max-time 35 -w '\n%%{http_code}' "${base_url}${repo_query}")
   status="${out##*$'\n'}"
   body="${out%%$'\n'*}"
   if [ "$status" = "200" ] && [ -n "$body" ]; then response="$body"; break; fi
@@ -8200,7 +8172,7 @@ CREDEOF
 sudo chmod +x /usr/local/bin/elasticclaw-git-credentials
 git config --global credential.helper /usr/local/bin/elasticclaw-git-credentials
 git config --global credential.useHttpPath true
-echo 'credential helper installed'`, tokenURL)
+echo 'credential helper installed'`, buildHubAuthInstallScript(clawToken), tokenURL)
 }
 
 func buildGitHubTokenProfileScript() string {
@@ -8227,10 +8199,10 @@ sudo chmod +x /etc/profile.d/elasticclaw-github.sh
 [ -s /etc/profile.d/elasticclaw-github.sh ] || exit 1`
 }
 
-func buildGitHubCLIWrapperInstallScript(hubURL, clawID, clawToken string) string {
-	// Bake the same bootstrap credentials as the git helper instead of parsing
-	// its shell source or relying on the agent's environment.
-	reportURL := strings.TrimRight(hubURL, "/") + "/api/claws/" + url.PathEscape(clawID) + "/prs?claw_token=" + url.QueryEscape(clawToken)
+func buildGitHubCLIWrapperInstallScript(hubURL, clawID string) string {
+	// Authenticates with the file from buildHubAuthInstallScript, like the git
+	// helper, instead of relying on the agent's environment.
+	reportURL := strings.TrimRight(hubURL, "/") + "/api/claws/" + url.PathEscape(clawID) + "/prs"
 	return `sudo tee /usr/local/bin/elasticclaw-report-pr > /dev/null << 'REPORTEOF'
 #!/bin/bash
 set +x
@@ -8262,7 +8234,7 @@ except (OSError, ValueError, AttributeError, TypeError):
 PYEOF
 )"
 [ -n "$url" ] || exit 0
-curl -sf --max-time 10 -H 'Content-Type: application/json' \
+curl -sf -K "${ELASTICCLAW_HUB_AUTH_FILE:-/etc/elasticclaw/hub-auth}" --max-time 10 -H 'Content-Type: application/json' \
   --data "{\"url\":\"$url\",\"source\":\"gh_create\"}" ` + shellQuote(reportURL) + ` >/dev/null 2>&1
 REPORTEOF
 sudo chmod +x /usr/local/bin/elasticclaw-report-pr
@@ -8705,12 +8677,11 @@ func shouldInstallGitHubCredentialHelper(cfg *types.HubConfig, workspaceName str
 //
 // Call only when shouldInstallGitHubCredentialHelper is true. Returns a
 // skip-marker comment when hub URL / claw credentials are incomplete.
-func buildGitHubCredentialHelper(cfg *types.HubConfig, hubURL, clawID string, repos []types.GitHubRepoAccess) string {
-	if cfg == nil || strings.TrimSpace(cfg.ClawToken) == "" || strings.TrimSpace(hubURL) == "" || strings.TrimSpace(clawID) == "" {
+func buildGitHubCredentialHelper(clawToken, hubURL, clawID string, repos []types.GitHubRepoAccess) string {
+	if strings.TrimSpace(clawToken) == "" || strings.TrimSpace(hubURL) == "" || strings.TrimSpace(clawID) == "" {
 		return githubCredentialHelperSkipPrefix + " — missing hub URL, claw ID, or claw token"
 	}
-	clawToken := cfg.ClawToken
-	tokenURL := fmt.Sprintf("%s/api/github/token/%s?claw_token=%s", hubURL, clawID, clawToken)
+	tokenURL := fmt.Sprintf("%s/api/github/token/%s", hubURL, clawID)
 	return fmt.Sprintf(`# Install GitHub credential helper
 set -euo pipefail
 if [ -z "${HOME:-}" ]; then
@@ -8722,6 +8693,8 @@ if [ -z "${HOME:-}" ] || [ ! -d "$HOME" ]; then
   exit 1
 fi
 echo "Configuring GitHub credential helper for user=$(whoami) home=$HOME"
+
+%s
 
 sudo tee /usr/local/bin/elasticclaw-git-credentials > /dev/null << 'CREDEOF'
 #!/bin/bash
@@ -8741,7 +8714,7 @@ while IFS= read -r line; do
           rest="${p#*/}"
           name="${rest%%%%/*}"
           if [ -n "$owner" ] && [ -n "$name" ] && [ "$owner" != "$p" ]; then
-            repo_query="&repo=$(printf '%%s' "$owner/$name" | python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.stdin.read().strip(), safe=""))')"
+            repo_query="?repo=$(printf '%%s' "$owner/$name" | python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.stdin.read().strip(), safe=""))')"
           fi
           ;;
       esac
@@ -8749,7 +8722,7 @@ while IFS= read -r line; do
   esac
 done
 base_url=%q
-response=$(curl -sf --max-time 35 "${base_url}${repo_query}")
+response=$(curl -sf -K "${ELASTICCLAW_HUB_AUTH_FILE:-/etc/elasticclaw/hub-auth}" --max-time 35 "${base_url}${repo_query}")
 if [ $? -ne 0 ] || [ -z "$response" ]; then
   exit 1
 fi
@@ -8845,7 +8818,7 @@ if command -v git &>/dev/null && [ -d "$HOME/.openclaw/workspace" ]; then
     esac
   done
 fi
-%s`, tokenURL, buildGitHubTokenProfileInstallScript(), buildGitHubCLIWrapperInstallScript(hubURL, clawID, clawToken), buildGitHubCloneScript(repos), buildBestEffortRepoInstructionDiscoveryScript("$HOME/.openclaw/workspace", repos))
+%s`, buildHubAuthInstallScript(clawToken), tokenURL, buildGitHubTokenProfileInstallScript(), buildGitHubCLIWrapperInstallScript(hubURL, clawID), buildGitHubCloneScript(repos), buildBestEffortRepoInstructionDiscoveryScript("$HOME/.openclaw/workspace", repos))
 }
 
 // syncedWriter wraps a bytes.Buffer with a mutex to make it safe for concurrent writes.
@@ -9085,6 +9058,9 @@ func (s *Server) handleTerminal(w http.ResponseWriter, r *http.Request) {
 		token = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	}
 	tenantID, err := s.tenantByToken(token)
+	if err != nil && s.isPasswordSession(token) {
+		tenantID, err = s.githubTenantID()
+	}
 	if err != nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -9118,6 +9094,8 @@ func (s *Server) handleTerminal(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Upgrade to WebSocket
+	// Any origin: the token is in the URL, not a cookie, and the UI may be
+	// served from another host.
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
@@ -9364,7 +9342,8 @@ func (s *Server) terminateReplicatedVM(vmID string) error {
 // ─── GitHub Token Endpoint ────────────────────────────────────────────────────
 
 // handleGitHubToken mints a fresh GitHub installation token for the claw.
-// Auth: ?claw_token= query param (the claw's hub token, same as registration).
+// Auth: Bearer token (the claw's hub token, same as registration). Sandboxes
+// created by an older hub send it as ?claw_token= instead.
 // URL: GET /api/github/token/:clawId
 // Used by the git credential helper on the VM.
 func (s *Server) handleGitHubToken(w http.ResponseWriter, r *http.Request) {
@@ -9467,8 +9446,14 @@ func (s *Server) handleGitHubToken(w http.ResponseWriter, r *http.Request) {
 		// at the installation level anyway. Deliberately NOT narrowed to an
 		// explicit default+extras map here: that would reduce the permissions
 		// glob-configured workspaces receive today. ?repo= scoped mints carry
-		// the merged extras via effectiveRepoAccess above.
-		repos = nil
+		// the merged extras via effectiveRepoAccess above. Hubs opt into the
+		// narrower set with security.limit_github_tokens.
+		s.mu.RLock()
+		limited := s.hubCfg.Security.LimitGitHubTokens
+		s.mu.RUnlock()
+		if !limited {
+			repos = nil
+		}
 	} else if len(allRepos) > maxScopedInstallationRepos {
 		// Multi-repo mint without ?repo=: GitHub cannot name-scope >50 repos.
 		// InstallationToken will request permission levels without a repositories
@@ -9523,12 +9508,16 @@ func (s *Server) handleGitHubToken(w http.ResponseWriter, r *http.Request) {
 	}
 	s.ghTokenMu.Unlock()
 
+	discoveryRepos := repos
+	if hasRepositoryPattern(repos) {
+		discoveryRepos = nil // a pattern names no repository to look up
+	}
 	var lastErr error
 	for _, candidate := range providers {
 		provider := candidate.provider
 		var installationID int64
 		var err error
-		if repo := installationDiscoveryRepo(repos, allRepos); repo != "" {
+		if repo := installationDiscoveryRepo(discoveryRepos, allRepos); repo != "" {
 			parts := strings.SplitN(repo, "/", 2)
 			installationID, err = provider.FindInstallationForRepo(r.Context(), parts[0], parts[1])
 		} else {

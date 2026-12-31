@@ -151,7 +151,7 @@ func TestBuildGitHubCredentialHelperRunsRepoInstructionDiscoveryAfterClone(t *te
 		GitHubApps: []*types.GitHubAppConfig{{AppID: 123}},
 		ClawToken:  "test-claw-token",
 	}
-	script := buildGitHubCredentialHelper(cfg, "https://hub.example.com", "claw-123", []types.GitHubRepoAccess{{Repo: "elasticclaw/elasticclaw"}})
+	script := buildGitHubCredentialHelper(cfg.ClawToken, "https://hub.example.com", "claw-123", []types.GitHubRepoAccess{{Repo: "elasticclaw/elasticclaw"}})
 
 	cloneIdx := strings.Index(script, "git clone https://github.com/elasticclaw/elasticclaw")
 	discoveryIdx := strings.Index(script, "REPO_INSTRUCTIONS.md")
