@@ -103,22 +103,27 @@ type bridgeChecksumEntry struct {
 }
 
 // bridgeSHA256 returns the expected claw-bridge SHA256 for ref, or "" when it
-// cannot be determined and strict mode is off. Release checksums are fetched
-// once per URL; failures are cached briefly so a transient error can recover.
+// cannot be determined and strict mode is off. With a release signing key, a
+// release URL always needs its signed checksum, strict or not. Release checksums
+// are fetched once per URL; failures are cached briefly so a transient error can
+// recover.
 // A pinned OCI digest is verified by oras itself, so it yields "".
 func (s *Server) bridgeSHA256(ctx context.Context, ref string) (string, error) {
 	if err := s.checkBridgeTransport(ref); err != nil {
 		return "", err
 	}
 	digest, err := s.resolveBridgeSHA256(ctx, ref)
-	if errors.Is(err, install.ErrInvalidChecksumsSignature) {
+	isRelease := strings.HasPrefix(ref, githubReleasesBase()+"/")
+	signed := isRelease && install.ReleaseMinisignPublicKey != ""
+	if errors.Is(err, install.ErrInvalidChecksumsSignature) || (err != nil && signed) {
 		// A signature that fails is evidence of tampering, not a gap to warn about.
+		// One that is missing must not be a way around the check either.
 		return "", fmt.Errorf("claw-bridge %q: %w", ref, err)
 	}
 	if err != nil {
 		return "", s.supplyChainViolation("cannot verify claw-bridge %q: %v", ref, err)
 	}
-	if digest != "" && strings.HasPrefix(ref, githubReleasesBase()+"/") && install.ReleaseMinisignPublicKey == "" {
+	if digest != "" && isRelease && !signed {
 		// Unsigned checksums only prove integrity against the same origin.
 		if err := s.supplyChainViolation("claw-bridge checksums for %q are not signature-verified: release signing key is not configured", ref); err != nil {
 			return "", err
